@@ -24,17 +24,52 @@ function getHealthUrl() {
   return '/health';
 }
 
+/**
+ * Friendly operational notice displayed when free-tier backend is sleeping or spinning up.
+ */
+export const COLD_START_MESSAGE =
+  'The analysis engine runs on free hosting and may take about a minute to wake up. Try again shortly.';
+
+/**
+ * Timeout in milliseconds sized safely above free-tier container cold start (90 seconds).
+ */
+export const REQUEST_TIMEOUT_MS = 90_000;
+
 async function request(endpoint, body) {
-  const res = await fetch(`${BASE}${endpoint}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    const detail = await res.json().catch(() => ({}));
-    throw new Error(detail.detail || `API error ${res.status}`);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(`${BASE}${endpoint}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const detail = await res.json().catch(() => ({}));
+      const err = new Error(detail.detail || `API error ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
+    return await res.json();
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      const timeoutErr = new Error(COLD_START_MESSAGE);
+      timeoutErr.isTimeout = true;
+      timeoutErr.isColdStart = true;
+      throw timeoutErr;
+    }
+    if (err instanceof TypeError && (err.message?.toLowerCase().includes('fetch') || err.message?.toLowerCase().includes('network'))) {
+      const netErr = new Error(COLD_START_MESSAGE);
+      netErr.isNetworkError = true;
+      netErr.isColdStart = true;
+      throw netErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
-  return res.json();
 }
 
 /**
@@ -100,15 +135,37 @@ export function compare(band_1, band_2, inc_angle) {
  */
 export async function getHistory(limit = 50) {
   const capped = Math.min(Math.max(1, limit), 200);
-  const res = await fetch(`${BASE}/history?limit=${capped}`);
-  if (!res.ok) {
-    const detail = await res.json().catch(() => ({}));
-    const err = new Error(detail.detail || `API error ${res.status}`);
-    err.status = res.status;
-    throw err;
-  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
-  return res.json();
+  try {
+    const res = await fetch(`${BASE}/history?limit=${capped}`, {
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const detail = await res.json().catch(() => ({}));
+      const err = new Error(detail.detail || `API error ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
+    return await res.json();
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      const timeoutErr = new Error(COLD_START_MESSAGE);
+      timeoutErr.isTimeout = true;
+      timeoutErr.isColdStart = true;
+      throw timeoutErr;
+    }
+    if (err instanceof TypeError && (err.message?.toLowerCase().includes('fetch') || err.message?.toLowerCase().includes('network'))) {
+      const netErr = new Error(COLD_START_MESSAGE);
+      netErr.isNetworkError = true;
+      netErr.isColdStart = true;
+      throw netErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

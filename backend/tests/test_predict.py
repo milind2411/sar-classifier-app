@@ -1048,6 +1048,125 @@ def test_history_enabled_returns_200(monkeypatch):
     assert isinstance(resp.json(), list)
 
 
+def test_proxy_headers_default_behavior_unchanged(monkeypatch):
+    """
+    Verify that when FORWARDED_ALLOW_IPS is unset, X-Forwarded-For is ignored,
+    and slowapi's key function (get_remote_address) sees the direct client address.
+    """
+    monkeypatch.delenv("FORWARDED_ALLOW_IPS", raising=False)
+    from fastapi import Request
+    from limiter import limiter
+    from slowapi.util import get_remote_address
+
+    @app.get("/api/test-proxy-default")
+    def _test_endpoint(request: Request):
+        return {
+            "client": request.client.host if request.client else None,
+            "limiter_key": limiter._key_func(request),
+            "get_remote_address": get_remote_address(request),
+        }
+
+    resp = client.get("/api/test-proxy-default", headers={"X-Forwarded-For": "203.0.113.195"})
+    assert resp.status_code == 200
+    data = resp.json()
+    # Default behavior: client address is NOT rewritten by spoofed header
+    assert data["client"] == "testclient"
+    assert data["limiter_key"] == "testclient"
+    assert data["get_remote_address"] == "testclient"
+    assert data["client"] != "203.0.113.195"
+
+
+def test_proxy_headers_rewrites_client_and_limiter_key_when_enabled(monkeypatch):
+    """
+    Verify that when FORWARDED_ALLOW_IPS='*', ProxyHeadersMiddleware rewrites
+    request.client.host and limiter.py's key function sees the rewritten address.
+    """
+    monkeypatch.setenv("FORWARDED_ALLOW_IPS", "*")
+    from fastapi import Request
+    from limiter import limiter
+    from slowapi.util import get_remote_address
+
+    @app.get("/api/test-proxy-enabled")
+    def _test_endpoint(request: Request):
+        return {
+            "client": request.client.host if request.client else None,
+            "limiter_key": limiter._key_func(request),
+            "get_remote_address": get_remote_address(request),
+        }
+
+    resp = client.get("/api/test-proxy-enabled", headers={"X-Forwarded-For": "203.0.113.195"})
+    assert resp.status_code == 200
+    data = resp.json()
+    # Rewritten behavior: client address and limiter key match X-Forwarded-For
+    assert data["client"] == "203.0.113.195"
+    assert data["limiter_key"] == "203.0.113.195"
+    assert data["get_remote_address"] == "203.0.113.195"
+
+
+def test_proxy_headers_trusted_proxy_filtering(monkeypatch):
+    """
+    Verify that if FORWARDED_ALLOW_IPS specifies a specific proxy IP, requests
+    from untrusted IPs do not have their X-Forwarded-For header respected.
+    """
+    from fastapi import Request
+    from limiter import limiter
+
+    @app.get("/api/test-proxy-filtered")
+    def _test_endpoint(request: Request):
+        return {
+            "client": request.client.host if request.client else None,
+            "limiter_key": limiter._key_func(request),
+        }
+
+    # Trust only 10.0.0.1; testclient is NOT 10.0.0.1
+    monkeypatch.setenv("FORWARDED_ALLOW_IPS", "10.0.0.1")
+    resp_untrusted = client.get("/api/test-proxy-filtered", headers={"X-Forwarded-For": "203.0.113.195"})
+    assert resp_untrusted.status_code == 200
+    data_untrusted = resp_untrusted.json()
+    assert data_untrusted["client"] == "testclient"
+    assert data_untrusted["limiter_key"] == "testclient"
+
+    # When testclient is in the trusted list:
+    monkeypatch.setenv("FORWARDED_ALLOW_IPS", "testclient")
+    resp_trusted = client.get("/api/test-proxy-filtered", headers={"X-Forwarded-For": "198.51.100.50"})
+    assert resp_trusted.status_code == 200
+    data_trusted = resp_trusted.json()
+    assert data_trusted["client"] == "198.51.100.50"
+    assert data_trusted["limiter_key"] == "198.51.100.50"
+
+
+def test_proxy_aware_rate_limiting_throttles_per_forwarded_ip(monkeypatch):
+    """
+    Verify that with FORWARDED_ALLOW_IPS enabled, SlowAPI isolates rate-limit buckets
+    by the rewritten X-Forwarded-For IP address rather than sharing a single bucket.
+    """
+    monkeypatch.setenv("FORWARDED_ALLOW_IPS", "*")
+    from fastapi import Request, Response
+    from limiter import limiter
+
+    @app.get("/api/test-proxy-rate-limit-bucket")
+    @limiter.limit("2/minute")
+    def _rl_endpoint(request: Request, response: Response):
+        return {"status": "ok", "ip": request.client.host if request.client else None}
+
+    # IP 1 sends 2 requests (reaches limit)
+    h1 = {"X-Forwarded-For": "198.51.100.10"}
+    r1 = client.get("/api/test-proxy-rate-limit-bucket", headers=h1)
+    r2 = client.get("/api/test-proxy-rate-limit-bucket", headers=h1)
+    assert r1.status_code == 200
+    assert r2.status_code == 200
+
+    # IP 1 3rd request -> 429
+    r3 = client.get("/api/test-proxy-rate-limit-bucket", headers=h1)
+    assert r3.status_code == 429
+
+    # IP 2 (different forwarded IP) is NOT throttled
+    h2 = {"X-Forwarded-For": "198.51.100.20"}
+    r4 = client.get("/api/test-proxy-rate-limit-bucket", headers=h2)
+    assert r4.status_code == 200
+    assert r4.json()["ip"] == "198.51.100.20"
+
+
 
 
 

@@ -89,6 +89,42 @@ app.add_exception_handler(RequestValidationError, _custom_validation_exception_h
 app.add_middleware(SlowAPIMiddleware)
 
 
+class DynamicProxyHeadersMiddleware:
+    """
+    ASGI middleware that dynamically checks the FORWARDED_ALLOW_IPS environment variable.
+    When FORWARDED_ALLOW_IPS is set (e.g. '*' or a comma-separated list of trusted proxy IPs/CIDRs),
+    uvicorn's ProxyHeadersMiddleware processes X-Forwarded-For and X-Forwarded-Proto headers to rewrite
+    scope['client'] and scope['scheme'].
+    When FORWARDED_ALLOW_IPS is unset or empty (the default), no forwarded headers are trusted,
+    leaving client address rewriting disabled to prevent header spoofing and keep local behavior unchanged.
+    """
+
+    def __init__(self, app):
+        self.app = app
+        self._cached_env = None
+        self._middleware = None
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "lifespan":
+            return await self.app(scope, receive, send)
+
+        env_val = os.getenv("FORWARDED_ALLOW_IPS", "").strip()
+        if not env_val:
+            return await self.app(scope, receive, send)
+
+        if env_val != self._cached_env:
+            self._cached_env = env_val
+            from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+
+            trusted = [h.strip() for h in env_val.split(",") if h.strip()] if env_val != "*" else "*"
+            self._middleware = ProxyHeadersMiddleware(self.app, trusted_hosts=trusted)
+
+        return await self._middleware(scope, receive, send)
+
+
+app.add_middleware(DynamicProxyHeadersMiddleware)
+
+
 @app.middleware("http")
 async def log_errors_middleware(request: Request, call_next):
     """Capture and log 4xx client errors as WARNING and 5xx server errors as ERROR."""

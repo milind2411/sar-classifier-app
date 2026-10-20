@@ -1,7 +1,6 @@
 # SAR-Vision: Sentinel-1 Automated Target Recognition
 
-<!-- TODO: Once the GitHub repository is published, replace USERNAME/REPO with actual repository path to activate the CI badge -->
-[![CI](https://github.com/USERNAME/REPO/actions/workflows/ci.yml/badge.svg)](https://github.com/USERNAME/REPO/actions/workflows/ci.yml)
+[![CI](https://github.com/milind2411/sar-classifier-app/actions/workflows/ci.yml/badge.svg)](https://github.com/milind2411/sar-classifier-app/actions/workflows/ci.yml)
 
 Automated Target Recognition (ATR) system classifying Synthetic Aperture Radar (SAR) satellite imagery into vessel (ship) or iceberg contacts. Dual-branch ResNet50 neural network and classical Haralick GLCM + XGBoost baseline trained on Sentinel-1 C-band dual-polarization (HH/HV) imagery.
 
