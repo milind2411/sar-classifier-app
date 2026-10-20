@@ -22,6 +22,7 @@ export default function AnalysisPage() {
     loadSample,
     result,
     loading,
+    error,
     modelMode,
     setModelMode,
     compareResult,
@@ -42,6 +43,10 @@ export default function AnalysisPage() {
     shouldReduceMotion,
     backendOnline,
   } = useChip();
+
+  const isColdStart =
+    backendOnline === false ||
+    Boolean(error && (error.includes('runs on free hosting') || error.includes('timed out') || error.includes('unreachable')));
 
   useEffect(() => {
     const sample = searchParams.get('sample');
@@ -91,17 +96,42 @@ export default function AnalysisPage() {
         {backendOnline !== null && (
           <div
             className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-white/[0.03] border border-white/10 text-[11px] font-mono text-white/50"
-            title={backendOnline ? 'Inference engine connected' : 'Inference service offline'}
+            title={backendOnline ? 'Inference engine connected' : 'Inference service in standby / spinning up'}
           >
             <span
               className={`w-1.5 h-1.5 rounded-full ${
-                backendOnline ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.5)]' : 'bg-rose-400 shadow-[0_0_8px_rgba(244,63,94,0.5)]'
+                backendOnline ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.5)]' : 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.5)]'
               }`}
             />
-            <span>{backendOnline ? 'Engine Online' : 'Engine Offline'}</span>
+            <span>{backendOnline ? 'Engine Online' : 'Engine Standby'}</span>
           </div>
         )}
       </div>
+
+      {/* ── Cold Start / Backend Standby Notice ── */}
+      {isColdStart && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200/95 flex items-center justify-between gap-4 animate-fade-in shadow-lg"
+        >
+          <div className="flex items-center gap-3">
+            <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+            <p className="text-xs sm:text-sm font-sans leading-relaxed">
+              The analysis engine runs on free hosting and may take about a minute to wake up. Try again shortly.
+            </p>
+          </div>
+          {chip && !loading && (
+            <button
+              type="button"
+              onClick={handleClassify}
+              className="px-3 py-1.5 rounded-lg text-xs font-mono font-medium bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 transition-colors shrink-0 cursor-pointer"
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      )}
 
       {!chip ? (
         /* ── Empty Workspace State: Presets + Dropzone + Designed Standby Card ── */

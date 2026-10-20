@@ -46,7 +46,7 @@ export default function PrivacyPage() {
       tag: '06 · Logging & Deployment Scope',
       title: 'Privacy-Preserving Logs & Deployment Visibility',
       description:
-        'Server operational logs record HTTP statuses, endpoints, and file format extensions without capturing client IP addresses, raw radar imagery, or original file names. When prediction history is enabled on a shared deployment, recorded inference history is visible across clients of that instance. Operators can fully disable history storage by setting HISTORY_ENABLED=false.',
+        'Server operational logs record HTTP statuses, endpoints, and file format extensions without capturing client IP addresses, raw radar imagery, or original file names. When prediction history is enabled on a shared deployment, recorded inference history is visible across clients of that instance. Operators can fully disable history storage by setting HISTORY_ENABLED=false. The site is hosted by Vercel (frontend) and Hugging Face (backend), and those providers receive standard request metadata such as IP addresses as part of serving the site.',
     },
   ];
 

@@ -39,6 +39,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"
 
-# Run FastAPI via uvicorn
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Run FastAPI via uvicorn.
+# If FORWARDED_ALLOW_IPS is set, enable --proxy-headers and pass --forwarded-allow-ips; otherwise default to not trusting forwarded headers (--no-proxy-headers).
+CMD ["sh", "-c", "if [ -n \"$FORWARDED_ALLOW_IPS\" ]; then exec uvicorn main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips \"$FORWARDED_ALLOW_IPS\"; else exec uvicorn main:app --host 0.0.0.0 --port 8000 --no-proxy-headers; fi"]
 
