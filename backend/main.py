@@ -31,6 +31,7 @@ from routers import predict as predict_router
 from routers import samples as samples_router
 from routers import scene as scene_router
 from gradcam import GradCamService
+from inference_v2 import SARClassifierV2
 from limiter import limiter
 from schemas import HealthResponse
 
@@ -50,11 +51,23 @@ def _prewarm_gradcam():
         logger.error("[Grad-CAM] Background pre-warming failed: %s", e, exc_info=True)
 
 
+def _prewarm_v2():
+    """Load the v2 ONNX ensemble in the background. A missing file only disables v2."""
+    try:
+        SARClassifierV2.load()
+        logger.info("[v2] ensemble loaded")
+    except FileNotFoundError:
+        logger.info("v2 ensemble disabled: model files not found")
+    except Exception as e:
+        logger.error("[v2] loading failed: %s", e, exc_info=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Kick off GradCamService._ensure_loaded() in a background thread on startup
+    # Kick off model pre-warming in background threads on startup
     loop = asyncio.get_event_loop()
     loop.run_in_executor(None, _prewarm_gradcam)
+    loop.run_in_executor(None, _prewarm_v2)
     yield
 
 
@@ -164,5 +177,6 @@ app.include_router(scene_router.router, prefix="/api", tags=["scene"])
 
 
 @app.get("/health", response_model=HealthResponse, tags=["meta"])
+@app.get("/api/health", response_model=HealthResponse, tags=["meta"])
 def health():
     return {"status": "ok"}

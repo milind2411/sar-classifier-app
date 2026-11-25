@@ -1,0 +1,22 @@
+{
+  "models": {
+    "small_cnn": "sar_small_cnn_v2.onnx",
+    "effv2s": "sar_effv2s_v2.onnx"
+  },
+  "temperatures": {
+    "small_cnn": 0.8317,
+    "effv2s": 0.8143
+  },
+  "review_threshold": 0.825,
+  "threshold_basis": {
+    "target_accuracy_on_accepted": 0.97,
+    "per_fold_thresholds": [
+      0.825,
+      0.785,
+      0.825,
+      0.795,
+      0.835
+    ],
+    "note": "median of nested-CV thresholds; not validated on the final models"
+  }
+}
