@@ -1,26 +1,30 @@
 import io
 import json
 import math
+import os
 import time
 from pathlib import Path
+from typing import Literal, Optional
 
 import numpy as np
 from fastapi import APIRouter, File, HTTPException, UploadFile, Request, Response
+from fastapi.concurrency import run_in_threadpool
 
 from schemas import (
     ChipInput, PredictionOutput, AngleSweepInput, AngleSweepOutput,
     AngleSweepPoint, GradCamOutput, ModelComparisonOutput,
     ModelPredictionResult, ModelConsensus, RadarTextureHighlights,
     RadarQualityTelemetry, BatchChipInput, BatchPredictionOutput,
-    PredictionHistoryItem
+    PredictionHistoryItem, ModelVoteOutput
 )
 from inference import SARClassifier, DEFAULT_SWEEP_ANGLES
+from inference_v2 import SARClassifierV2
 from gradcam import GradCamService
 from xgb_inference import XGBoostBaselineClassifier
 from preprocessing.radar_telemetry import extract_radar_quality_telemetry
 from history import log_prediction, get_history, is_history_enabled
 from limiter import limiter
-from logging_config import get_logger
+from logging_config import get_logger, safe_log_filename
 
 logger = get_logger("router.predict")
 
@@ -35,20 +39,42 @@ def _extract_telemetry_obj(band_1: list, band_2: list) -> RadarQualityTelemetry 
 
 router = APIRouter()
 
+V1_NAME = "resnet50"
+V2_NAME = "ensemble_v2"
+ModelChoice = Literal["v1", "v2"]
+
+
+def _classify(model: str, band_1, band_2, inc_angle):
+    """Run the chosen model. Returns (fields for PredictionOutput, model name for the history table).
+    v1 uses image + inc_angle; v2 ignores inc_angle."""
+    if model == "v2":
+        out = SARClassifierV2.predict(band_1, band_2, inc_angle)
+        return {
+            "probability_iceberg": out["probability_iceberg"],
+            "predicted_class": out["predicted_class"],
+            "confidence": out["confidence"],
+            "model_version": "v2",
+            "needs_review": out["needs_review"],
+            "review_threshold": out["review_threshold"],
+            "models": {name: ModelVoteOutput(**vote) for name, vote in out["models"].items()},
+        }, V2_NAME
+    prob, predicted_class, confidence = SARClassifier.predict(band_1, band_2, inc_angle)
+    return {"probability_iceberg": prob, "predicted_class": predicted_class, "confidence": confidence}, V1_NAME
+
+
 MAX_UPLOAD_SIZE_BYTES = 2 * 1024 * 1024  # 2MB limit (typical chips are ~46KB .npz or ~200KB .json)
 
 
 @router.post("/predict", response_model=PredictionOutput)
-def predict(chip: ChipInput):
+def predict(chip: ChipInput, model: ModelChoice = "v1"):
     """
     Classify a single SAR chip as ship or iceberg.
-    Expects raw (unfiltered) band_1/band_2 arrays and the true incidence angle.
+    Pass `?model=v2` for the angle-free EfficientNetV2-S + small CNN ensemble with needs_review gating.
     """
-    logger.info("Single chip prediction requested (inc_angle=%.2f°)", chip.inc_angle)
+    logger.info("Single chip prediction requested (model=%s, inc_angle=%.2f°)", model, chip.inc_angle)
     try:
-        prob, predicted_class, confidence = SARClassifier.predict(
-            chip.band_1, chip.band_2, chip.inc_angle
-        )
+        fields, model_used = _classify(model, chip.band_1, chip.band_2, chip.inc_angle)
+        prob, predicted_class, confidence = fields["probability_iceberg"], fields["predicted_class"], fields["confidence"]
     except FileNotFoundError as e:
         logger.error("Prediction failed - model file missing: %s", e)
         raise HTTPException(status_code=503, detail="Model file not found; see README for setup")
@@ -63,35 +89,28 @@ def predict(chip: ChipInput):
         probability_iceberg=prob,
         confidence=confidence,
         inc_angle=chip.inc_angle,
-        model_used="resnet50",
+        model_used=model_used,
         source="predict",
     )
 
-    logger.info("Single prediction completed: class=%s, prob=%.4f, conf=%.4f", predicted_class, prob, confidence)
+    logger.info("Single prediction completed: model=%s, class=%s, prob=%.4f, conf=%.4f", model, predicted_class, prob, confidence)
 
-    return PredictionOutput(
-        probability_iceberg=prob,
-        predicted_class=predicted_class,
-        confidence=confidence,
-        telemetry=telemetry_obj,
-    )
+    return PredictionOutput(**fields, telemetry=telemetry_obj)
 
 
 @router.post("/predict/batch", response_model=BatchPredictionOutput)
 @limiter.limit("5/minute")
-def predict_batch(request: Request, response: Response, payload: BatchChipInput):
+def predict_batch(request: Request, response: Response, payload: BatchChipInput, model: ModelChoice = "v1"):
     """
     Classify a batch of SAR chips as ship or iceberg (capped at 50 chips).
-    Loops over incoming chips, delegating to existing SARClassifier.predict().
-    If any single chip fails, returns HTTP 400 identifying the failing index.
+    Pass `?model=v2` for the angle-free EfficientNetV2-S + small CNN ensemble.
     """
-    logger.info("Batch prediction requested for %d chips", len(payload.chips))
+    logger.info("Batch prediction requested for %d chips (model=%s)", len(payload.chips), model)
     results = []
     for idx, chip in enumerate(payload.chips):
         try:
-            prob, predicted_class, confidence = SARClassifier.predict(
-                chip.band_1, chip.band_2, chip.inc_angle
-            )
+            fields, model_used = _classify(model, chip.band_1, chip.band_2, chip.inc_angle)
+            prob, predicted_class, confidence = fields["probability_iceberg"], fields["predicted_class"], fields["confidence"]
         except FileNotFoundError as e:
             logger.error("Batch prediction failed at index %d - model missing: %s", idx, e)
             raise HTTPException(status_code=503, detail="Model file not found; see README for setup")
@@ -106,65 +125,20 @@ def predict_batch(request: Request, response: Response, payload: BatchChipInput)
             probability_iceberg=prob,
             confidence=confidence,
             inc_angle=chip.inc_angle,
-            model_used="resnet50",
+            model_used=model_used,
             source="batch",
         )
 
         results.append(
-            PredictionOutput(
-                probability_iceberg=prob,
-                predicted_class=predicted_class,
-                confidence=confidence,
-                telemetry=telemetry_obj,
-            )
+            PredictionOutput(**fields, telemetry=telemetry_obj)
         )
 
     logger.info("Batch prediction completed successfully for %d chips", len(results))
     return BatchPredictionOutput(results=results)
 
 
-@router.post("/predict/upload", response_model=PredictionOutput)
-async def predict_upload(file: UploadFile = File(...)):
-    """
-    Classify a SAR chip uploaded as a raw file (.json or .npz).
-    Extracts band_1, band_2, and inc_angle, delegating prediction to SARClassifier.predict().
-    Rejects unsupported extensions, payloads exceeding MAX_UPLOAD_SIZE_BYTES (HTTP 413),
-    or malformed payloads with HTTP 400.
-    """
-    filename = file.filename or ""
-    ext = Path(filename).suffix.lower()
-    logger.info("File upload prediction requested (format='%s')", ext)
-
-    if ext not in [".json", ".npz"]:
-        logger.warning("Upload rejected: unsupported file extension '%s'", ext)
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unsupported file extension '{ext}'. Supported formats: .json, .npz",
-        )
-
-    # Check file size before reading full payload into memory
-    file_size = file.size
-    if file_size is None:
-        file.file.seek(0, 2)
-        file_size = file.file.tell()
-        file.file.seek(0)
-
-    if file_size > MAX_UPLOAD_SIZE_BYTES:
-        logger.warning("Upload rejected: payload (%d bytes, format='%s') exceeds 2MB limit", file_size, ext)
-        raise HTTPException(
-            status_code=413,
-            detail=(
-                f"File size exceeds maximum limit of {MAX_UPLOAD_SIZE_BYTES} bytes (2MB). "
-                f"Received: {file_size} bytes."
-            ),
-        )
-
-    try:
-        contents = await file.read()
-    except Exception as e:
-        logger.warning("Upload rejected: failed to read payload (format='%s'): %s", ext, e)
-        raise HTTPException(status_code=400, detail=f"Failed to read uploaded file: {e}")
-
+def _process_upload_sync(contents: bytes, ext: str, selected_model: str):
+    """CPU-heavy JSON/NPZ parsing, array validation, model inference, and telemetry (runs in threadpool)."""
     if ext == ".json":
         try:
             data = json.loads(contents.decode("utf-8"))
@@ -253,9 +227,7 @@ async def predict_upload(file: UploadFile = File(...)):
         )
 
     try:
-        prob, predicted_class, confidence = SARClassifier.predict(
-            band_1, band_2, inc_angle
-        )
+        fields, model_used = _classify(selected_model, band_1, band_2, inc_angle)
     except FileNotFoundError as e:
         logger.error("Upload prediction failed - model missing: %s", e)
         raise HTTPException(status_code=503, detail="Model file not found; see README for setup")
@@ -264,27 +236,72 @@ async def predict_upload(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail=f"Prediction failed: {e}")
 
     telemetry_obj = _extract_telemetry_obj(band_1, band_2)
+    return fields, model_used, inc_angle, telemetry_obj
+
+
+@router.post("/predict/upload", response_model=PredictionOutput)
+async def predict_upload(file: UploadFile = File(...), model: ModelChoice = "v1"):
+    """
+    Classify a SAR chip uploaded as a raw file (.json or .npz).
+    Offloads CPU-heavy parsing, inference, and telemetry to a worker threadpool so the async loop never blocks.
+    """
+    raw_name = os.path.basename((file.filename or "").replace("\\", "/"))
+    safe_filename = safe_log_filename(file.filename)
+    ext = Path(raw_name).suffix.lower()
+    logger.info("File upload prediction requested (format='%s', model=%s)", ext, model)
+
+    if ext not in [".json", ".npz"]:
+        logger.warning("Upload rejected: unsupported file extension '%s'", ext)
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file extension '{ext}'. Supported formats: .json, .npz",
+        )
+
+    # Check file size before reading full payload into memory
+    file_size = file.size
+    if file_size is None:
+        file.file.seek(0, 2)
+        file_size = file.file.tell()
+        file.file.seek(0)
+
+    if file_size > MAX_UPLOAD_SIZE_BYTES:
+        logger.warning("Upload rejected: payload (%d bytes, format='%s') exceeds 2MB limit", file_size, ext)
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                f"File size exceeds maximum limit of {MAX_UPLOAD_SIZE_BYTES} bytes (2MB). "
+                f"Received: {file_size} bytes."
+            ),
+        )
+
+    try:
+        contents = await file.read()
+    except Exception as e:
+        logger.warning("Upload rejected: failed to read payload (format='%s'): %s", ext, e)
+        raise HTTPException(status_code=400, detail=f"Failed to read uploaded file: {e}")
+
+    fields, model_used, inc_angle, telemetry_obj = await run_in_threadpool(
+        _process_upload_sync, contents, ext, model
+    )
+    prob = fields["probability_iceberg"]
+    predicted_class = fields["predicted_class"]
+    confidence = fields["confidence"]
 
     log_prediction(
         predicted_class=predicted_class,
         probability_iceberg=prob,
         confidence=confidence,
         inc_angle=inc_angle,
-        model_used="resnet50",
+        model_used=model_used,
         source="upload",
     )
 
     logger.info(
-        "File upload prediction completed: filename='%s', class=%s, prob=%.4f, conf=%.4f",
-        filename, predicted_class, prob, confidence
+        "File upload prediction completed: file='%s', model=%s, class=%s, prob=%.4f, conf=%.4f",
+        safe_filename, model, predicted_class, prob, confidence
     )
 
-    return PredictionOutput(
-        probability_iceberg=prob,
-        predicted_class=predicted_class,
-        confidence=confidence,
-        telemetry=telemetry_obj,
-    )
+    return PredictionOutput(**fields, telemetry=telemetry_obj)
 
 
 @router.get("/history", response_model=list[PredictionHistoryItem])
