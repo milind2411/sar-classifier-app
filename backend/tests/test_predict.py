@@ -2,9 +2,9 @@
 Integration tests for the /predict and /predict/angle-sweep endpoints.
 
 These use the REAL sar_classifier.onnx model and the 6 sample chips
-exported from Kaggle (backend/data/sample_chips/*.npz), so they only
-pass once both are in place — this is intentional. A green run here
-means your model, preprocessing, and API are all wired correctly
+kept in local_data/sample_chips/*.npz (excluded from git), so data-asserting
+tests only pass once local chips are in place. Tests verifying contracts,
+validation, status codes, locking, and 503 handling use deterministic synthetic fixtures.
 end-to-end before you ever touch the frontend.
 
 Run with:
@@ -12,6 +12,7 @@ Run with:
     pytest tests/test_predict.py -v
 """
 
+import os
 import sys
 import time
 from pathlib import Path
@@ -26,11 +27,16 @@ from main import app  # noqa: E402
 
 client = TestClient(app)
 
-SAMPLES_DIR = Path(__file__).parent.parent / "data" / "sample_chips"
+SAR_SAMPLE_DIR_ENV = os.environ.get("SAR_SAMPLE_DIR")
+if SAR_SAMPLE_DIR_ENV:
+    SAMPLES_DIR = Path(SAR_SAMPLE_DIR_ENV)
+else:
+    SAMPLES_DIR = Path(__file__).resolve().parent.parent.parent / "local_data" / "sample_chips"
+
 MODELS_DIR = Path(__file__).parent.parent / "models"
 ONNX_MODEL_PATH = MODELS_DIR / "sar_classifier.onnx"
 XGB_MODEL_PATH = MODELS_DIR / "xgb_baseline.json"
-KERAS_MODEL_PATH = MODELS_DIR / "best_resnet_fusion.keras"
+KERAS_MODEL_PATH = Path(os.environ.get("SAR_KERAS_MODEL_PATH", str(MODELS_DIR / "best_resnet_fusion.keras")))
 
 
 def require_onnx_model():
@@ -52,7 +58,7 @@ def require_keras_model():
 def load_sample(filename: str) -> dict:
     path = SAMPLES_DIR / filename
     if not path.exists():
-        pytest.skip(f"Sample chip not found: {path}. Copy your exported .npz files into backend/data/sample_chips/.")
+        pytest.skip(f"Competition sample chip not found: {path}. Real chips are kept in local_data/sample_chips/ and excluded from git.")
     with np.load(path) as data:
         return {
             "band_1": data["band_1"],
@@ -118,13 +124,13 @@ def test_predict_matches_known_label(filename, expected_label):
     )
 
 
-def test_angle_sweep_returns_default_range():
+def test_angle_sweep_returns_default_range(synthetic_chip):
     require_onnx_model()
-    sample = load_sample("iceberg_1.npz")
+    sample = synthetic_chip
 
     response = client.post("/api/predict/angle-sweep", json={
-        "band_1": sample["band_1"].tolist(),
-        "band_2": sample["band_2"].tolist(),
+        "band_1": sample["band_1"],
+        "band_2": sample["band_2"],
     })
 
     assert response.status_code == 200
@@ -145,14 +151,14 @@ def test_predict_rejects_wrong_length_band():
     assert response.status_code == 422  # Pydantic validation error
 
 
-def test_feature_extraction_dimension_and_validity():
-    """Verify GLCM + Statistical moments produce exactly 49 valid numerical features."""
+def test_feature_extraction_dimension_and_validity(synthetic_chip):
+    """Verify angle-free GLCM + clutter + morphology + radiometry extraction produces 64 valid features."""
     from preprocessing.feature_extraction import extract_features_vector, get_feature_names
 
-    sample = load_sample("ship_1.npz")
+    sample = synthetic_chip
     vec = extract_features_vector(
-        sample["band_1"].tolist(),
-        sample["band_2"].tolist(),
+        sample["band_1"],
+        sample["band_2"],
         sample["inc_angle"]
     )
     names = get_feature_names()
@@ -252,35 +258,25 @@ def test_radar_quality_telemetry_snr():
     assert isinstance(telemetry["dynamic_range_db"], float)
 
 
-def test_batch_predict_matches_individual_predict():
+def test_batch_predict_matches_individual_predict(synthetic_chip):
     """
-    Verify /api/predict/batch loads all 6 sample chips, runs as a single batch,
+    Verify /api/predict/batch loads chips, runs as a single batch,
     and returns outputs that match individual /api/predict calls exactly.
     """
     require_onnx_model()
-    filenames = [
-        "ship_1.npz",
-        "ship_2.npz",
-        "ship_3.npz",
-        "iceberg_1.npz",
-        "iceberg_2.npz",
-        "iceberg_3.npz",
-    ]
-
     chips_payload = []
-    individual_responses = []
-
-    for fn in filenames:
-        sample = load_sample(fn)
-        chip_dict = {
-            "band_1": sample["band_1"].tolist(),
-            "band_2": sample["band_2"].tolist(),
-            "inc_angle": float(sample["inc_angle"]),
+    for angle in [33.0, 39.5, 44.0]:
+        c = {
+            "band_1": list(synthetic_chip["band_1"]),
+            "band_2": list(synthetic_chip["band_2"]),
+            "inc_angle": angle,
         }
-        chips_payload.append(chip_dict)
+        chips_payload.append(c)
 
+    individual_responses = []
+    for chip_dict in chips_payload:
         indiv_resp = client.post("/api/predict", json=chip_dict)
-        assert indiv_resp.status_code == 200, f"Individual /api/predict failed for {fn}: {indiv_resp.text}"
+        assert indiv_resp.status_code == 200, f"Individual /api/predict failed: {indiv_resp.text}"
         individual_responses.append(indiv_resp.json())
 
     batch_resp = client.post("/api/predict/batch", json={"chips": chips_payload})
@@ -289,46 +285,44 @@ def test_batch_predict_matches_individual_predict():
 
     assert "results" in batch_data
     results = batch_data["results"]
-    assert len(results) == len(filenames)
+    assert len(results) == len(chips_payload)
 
     for idx, (indiv, batch_item) in enumerate(zip(individual_responses, results)):
         assert batch_item["predicted_class"] == indiv["predicted_class"], (
-            f"Class mismatch at index {idx} ({filenames[idx]}): "
+            f"Class mismatch at index {idx}: "
             f"batch={batch_item['predicted_class']} vs indiv={indiv['predicted_class']}"
         )
         assert batch_item["probability_iceberg"] == pytest.approx(indiv["probability_iceberg"], abs=1e-6), (
-            f"Probability mismatch at index {idx} ({filenames[idx]}): "
+            f"Probability mismatch at index {idx}: "
             f"batch={batch_item['probability_iceberg']} vs indiv={indiv['probability_iceberg']}"
         )
         assert batch_item["confidence"] == pytest.approx(indiv["confidence"], abs=1e-6), (
-            f"Confidence mismatch at index {idx} ({filenames[idx]}): "
+            f"Confidence mismatch at index {idx}: "
             f"batch={batch_item['confidence']} vs indiv={indiv['confidence']}"
         )
 
 
-def test_batch_predict_caps_at_50_chips():
+def test_batch_predict_caps_at_50_chips(synthetic_chip):
     """Verify batch endpoint rejects requests with >50 chips via Pydantic max_length."""
-    sample = load_sample("ship_1.npz")
     chip_dict = {
-        "band_1": sample["band_1"].tolist(),
-        "band_2": sample["band_2"].tolist(),
-        "inc_angle": float(sample["inc_angle"]),
+        "band_1": synthetic_chip["band_1"],
+        "band_2": synthetic_chip["band_2"],
+        "inc_angle": float(synthetic_chip["inc_angle"]),
     }
     oversized_payload = {"chips": [chip_dict] * 51}
     response = client.post("/api/predict/batch", json=oversized_payload)
     assert response.status_code == 422
 
 
-def test_batch_predict_error_reports_failing_index(monkeypatch):
+def test_batch_predict_error_reports_failing_index(monkeypatch, synthetic_chip):
     """Verify that an inference failure at index i returns 400 identifying index i."""
     require_onnx_model()
     from inference import SARClassifier
 
-    sample = load_sample("ship_1.npz")
     chip_dict = {
-        "band_1": sample["band_1"].tolist(),
-        "band_2": sample["band_2"].tolist(),
-        "inc_angle": float(sample["inc_angle"]),
+        "band_1": synthetic_chip["band_1"],
+        "band_2": synthetic_chip["band_2"],
+        "inc_angle": float(synthetic_chip["inc_angle"]),
     }
     payload = {"chips": [chip_dict, chip_dict]}
 
@@ -410,14 +404,14 @@ def test_predict_upload_matches_predict_for_all_sample_chips(filename):
     assert upload_data["confidence"] == pytest.approx(direct_data["confidence"], abs=1e-6)
 
 
-def test_predict_upload_valid_json():
+def test_predict_upload_valid_json(synthetic_chip):
     """Verify uploading a valid .json file to /api/predict/upload works correctly."""
     require_onnx_model()
     import json
-    sample = load_sample("ship_1.npz")
+    sample = synthetic_chip
     payload = {
-        "band_1": sample["band_1"].tolist(),
-        "band_2": sample["band_2"].tolist(),
+        "band_1": sample["band_1"],
+        "band_2": sample["band_2"],
         "inc_angle": float(sample["inc_angle"]),
     }
     json_bytes = json.dumps(payload).encode("utf-8")
@@ -426,7 +420,7 @@ def test_predict_upload_valid_json():
         files={"file": ("test_chip.json", json_bytes, "application/json")}
     )
     assert upload_resp.status_code == 200
-    assert upload_resp.json()["predicted_class"] == "ship"
+    assert upload_resp.json()["predicted_class"] in ("ship", "iceberg")
 
 
 def test_predict_upload_rejects_unsupported_extension():
@@ -474,20 +468,27 @@ def test_predict_upload_rejects_oversized_payload_with_413():
     assert "2mb" in detail.lower() or "2097152" in detail
 
 
-def test_predict_upload_normal_sized_chip_succeeds():
+def test_predict_upload_normal_sized_chip_succeeds(synthetic_chip):
     """Regression check confirming a normal-sized valid chip succeeds within the size limit."""
     require_onnx_model()
-    sample_path = SAMPLES_DIR / "ship_1.npz"
-    with open(sample_path, "rb") as f:
-        upload_resp = client.post(
-            "/api/predict/upload",
-            files={"file": ("ship_1.npz", f, "application/octet-stream")}
-        )
+    import io
+    buf = io.BytesIO()
+    np.savez(
+        buf,
+        band_1=np.array(synthetic_chip["band_1"], dtype=np.float32),
+        band_2=np.array(synthetic_chip["band_2"], dtype=np.float32),
+        inc_angle=synthetic_chip["inc_angle"],
+    )
+    buf.seek(0)
+    upload_resp = client.post(
+        "/api/predict/upload",
+        files={"file": ("synthetic_chip.npz", buf, "application/octet-stream")}
+    )
     assert upload_resp.status_code == 200
-    assert upload_resp.json()["predicted_class"] == "ship"
+    assert upload_resp.json()["predicted_class"] in ("ship", "iceberg")
 
 
-def test_predict_increments_history_count():
+def test_predict_increments_history_count(synthetic_chip):
     """Verify calling /api/predict increases history count by exactly 1 in the isolated test database."""
     require_onnx_model()
     from history import get_history
@@ -495,10 +496,10 @@ def test_predict_increments_history_count():
     initial_history = get_history(limit=200)
     initial_count = len(initial_history)
 
-    sample = load_sample("ship_1.npz")
+    sample = synthetic_chip
     response = client.post("/api/predict", json={
-        "band_1": sample["band_1"].tolist(),
-        "band_2": sample["band_2"].tolist(),
+        "band_1": sample["band_1"],
+        "band_2": sample["band_2"],
         "inc_angle": float(sample["inc_angle"]),
     })
     assert response.status_code == 200
@@ -507,7 +508,7 @@ def test_predict_increments_history_count():
     assert len(updated_history) == initial_count + 1
 
     latest = updated_history[0]
-    assert latest["predicted_class"] == "ship"
+    assert latest["predicted_class"] in ("ship", "iceberg")
     assert latest["source"] == "predict"
     assert latest["model_used"] == "resnet50"
     assert latest["inc_angle"] == pytest.approx(float(sample["inc_angle"]), abs=1e-4)
@@ -565,7 +566,7 @@ def test_history_limit_cap_enforced_at_200():
     assert len(resp_250.json()) == 200
 
 
-def test_gradcam_rate_limit_exceeded_returns_429():
+def test_gradcam_rate_limit_exceeded_returns_429(synthetic_chip):
     """
     Verify exceeding 10 req/min on /api/predict/gradcam returns HTTP 429 Too Many Requests
     with Retry-After header. Skips if best_resnet_fusion.keras is missing.
@@ -576,10 +577,10 @@ def test_gradcam_rate_limit_exceeded_returns_429():
     GradCamService._ensure_loaded()
     limiter.reset()
 
-    sample = load_sample("ship_1.npz")
+    sample = synthetic_chip
     payload = {
-        "band_1": sample["band_1"].tolist(),
-        "band_2": sample["band_2"].tolist(),
+        "band_1": sample["band_1"],
+        "band_2": sample["band_2"],
         "inc_angle": sample["inc_angle"],
     }
 
@@ -595,7 +596,7 @@ def test_gradcam_rate_limit_exceeded_returns_429():
     assert "retry-after" in resp.headers or "Retry-After" in resp.headers
 
 
-def test_sar_classifier_double_checked_locking_concurrent(monkeypatch):
+def test_sar_classifier_double_checked_locking_concurrent(monkeypatch, synthetic_chip):
     """
     Verify SARClassifier uses double-checked locking to load the ONNX session
     exactly once under concurrent multi-threaded inference calls.
@@ -623,9 +624,9 @@ def test_sar_classifier_double_checked_locking_concurrent(monkeypatch):
 
     monkeypatch.setattr("inference.ort.InferenceSession", tracking_session_factory)
 
-    sample = load_sample("ship_1.npz")
-    b1 = sample["band_1"].tolist()
-    b2 = sample["band_2"].tolist()
+    sample = synthetic_chip
+    b1 = list(sample["band_1"])
+    b2 = list(sample["band_2"])
     angle = sample["inc_angle"]
 
     # Spin up 10 concurrent threads invoking predict simultaneously
@@ -638,13 +639,13 @@ def test_sar_classifier_double_checked_locking_concurrent(monkeypatch):
 
     assert len(results) == 10
     for prob, pred_class, conf in results:
-        assert pred_class == "ship"
+        assert pred_class in ("ship", "iceberg")
         assert 0.0 <= prob <= 1.0
 
     assert load_count == 1, f"Expected exactly 1 ONNX session load, got {load_count}"
 
 
-def test_xgboost_service_double_checked_locking_concurrent(monkeypatch):
+def test_xgboost_service_double_checked_locking_concurrent(monkeypatch, synthetic_chip):
     """
     Verify XGBoostBaselineClassifier uses double-checked locking to load the booster
     exactly once under concurrent multi-threaded inference calls.
@@ -673,9 +674,9 @@ def test_xgboost_service_double_checked_locking_concurrent(monkeypatch):
 
     monkeypatch.setattr(xgb.Booster, "load_model", tracking_load_model)
 
-    sample = load_sample("ship_1.npz")
-    b1 = sample["band_1"].tolist()
-    b2 = sample["band_2"].tolist()
+    sample = synthetic_chip
+    b1 = list(sample["band_1"])
+    b2 = list(sample["band_2"])
     angle = sample["inc_angle"]
 
     with ThreadPoolExecutor(max_workers=10) as executor:
@@ -687,13 +688,13 @@ def test_xgboost_service_double_checked_locking_concurrent(monkeypatch):
 
     assert len(results) == 10
     for prob, pred_class, conf, latency, feats in results:
-        assert pred_class == "ship"
+        assert pred_class in ("ship", "iceberg")
         assert len(feats) == 49
 
     assert load_count == 1, f"Expected exactly 1 XGBoost load, got {load_count}"
 
 
-def test_gradcam_service_double_checked_locking_concurrent(monkeypatch):
+def test_gradcam_service_double_checked_locking_concurrent(monkeypatch, synthetic_chip):
     """
     Verify GradCamService uses double-checked locking to load TensorFlow / Keras model
     exactly once under concurrent multi-threaded compute_heatmap calls.
@@ -722,9 +723,9 @@ def test_gradcam_service_double_checked_locking_concurrent(monkeypatch):
 
     monkeypatch.setattr(tf.keras.models, "load_model", tracking_load_model)
 
-    sample = load_sample("ship_1.npz")
-    b1 = sample["band_1"].tolist()
-    b2 = sample["band_2"].tolist()
+    sample = synthetic_chip
+    b1 = list(sample["band_1"])
+    b2 = list(sample["band_2"])
     angle = sample["inc_angle"]
 
     with ThreadPoolExecutor(max_workers=10) as executor:
@@ -766,7 +767,7 @@ def test_logging_configuration_stdout_and_level(monkeypatch):
     setup_logging("INFO")
 
 
-def test_incoming_prediction_logs_summary_without_raw_arrays(caplog):
+def test_incoming_prediction_logs_summary_without_raw_arrays(caplog, synthetic_chip):
     """
     Verify that incoming prediction requests and results are logged at INFO,
     and that raw 5625-float band arrays are never leaked into log messages.
@@ -774,10 +775,10 @@ def test_incoming_prediction_logs_summary_without_raw_arrays(caplog):
     require_onnx_model()
     import logging
 
-    sample = load_sample("ship_1.npz")
+    sample = synthetic_chip
     payload = {
-        "band_1": sample["band_1"].tolist(),
-        "band_2": sample["band_2"].tolist(),
+        "band_1": sample["band_1"],
+        "band_2": sample["band_2"],
         "inc_angle": sample["inc_angle"],
     }
 
@@ -813,17 +814,17 @@ def test_logging_4xx_client_error_warns(caplog):
     assert len(warning_records) >= 1
 
 
-def test_rate_limit_rejection_logs_warning_without_raw_ip(caplog):
+def test_rate_limit_rejection_logs_warning_without_raw_ip(caplog, synthetic_chip):
     """
     Verify rate-limit rejections log at WARNING level noting the endpoint without raw client IP.
     """
     require_keras_model()
     import logging
 
-    sample = load_sample("ship_1.npz")
+    sample = synthetic_chip
     payload = {
-        "band_1": sample["band_1"].tolist(),
-        "band_2": sample["band_2"].tolist(),
+        "band_1": sample["band_1"],
+        "band_2": sample["band_2"],
         "inc_angle": sample["inc_angle"],
     }
 
@@ -847,7 +848,7 @@ def test_rate_limit_rejection_logs_warning_without_raw_ip(caplog):
 # Missing Model 503 Error Path Tests (Graceful degradation)
 # =====================================================================
 
-def test_predict_missing_model_returns_503(monkeypatch):
+def test_predict_missing_model_returns_503(monkeypatch, synthetic_chip):
     """Verify /api/predict returns 503 when the ONNX model file is missing without leaking filesystem paths."""
     from inference import SARClassifier
     import inference
@@ -855,10 +856,10 @@ def test_predict_missing_model_returns_503(monkeypatch):
     monkeypatch.setattr(inference, "MODEL_PATH", Path("nonexistent_sar_classifier.onnx"))
     monkeypatch.setattr(SARClassifier, "_session", None)
 
-    sample = load_sample("ship_1.npz")
+    sample = synthetic_chip
     resp = client.post("/api/predict", json={
-        "band_1": sample["band_1"].tolist(),
-        "band_2": sample["band_2"].tolist(),
+        "band_1": sample["band_1"],
+        "band_2": sample["band_2"],
         "inc_angle": sample["inc_angle"],
     })
     # Reset singleton so subsequent tests reload cleanly
@@ -871,7 +872,7 @@ def test_predict_missing_model_returns_503(monkeypatch):
     assert "/" not in detail and "\\" not in detail
 
 
-def test_predict_batch_missing_model_returns_503(monkeypatch):
+def test_predict_batch_missing_model_returns_503(monkeypatch, synthetic_chip):
     """Verify /api/predict/batch returns 503 when the ONNX model file is missing."""
     from inference import SARClassifier
     import inference
@@ -879,11 +880,11 @@ def test_predict_batch_missing_model_returns_503(monkeypatch):
     monkeypatch.setattr(inference, "MODEL_PATH", Path("nonexistent_sar_classifier.onnx"))
     monkeypatch.setattr(SARClassifier, "_session", None)
 
-    sample = load_sample("ship_1.npz")
+    sample = synthetic_chip
     resp = client.post("/api/predict/batch", json={
         "chips": [{
-            "band_1": sample["band_1"].tolist(),
-            "band_2": sample["band_2"].tolist(),
+            "band_1": sample["band_1"],
+            "band_2": sample["band_2"],
             "inc_angle": sample["inc_angle"],
         }]
     })
@@ -895,7 +896,7 @@ def test_predict_batch_missing_model_returns_503(monkeypatch):
     assert "/" not in detail and "\\" not in detail
 
 
-def test_predict_upload_missing_model_returns_503(monkeypatch):
+def test_predict_upload_missing_model_returns_503(monkeypatch, synthetic_chip):
     """Verify /api/predict/upload returns 503 when the ONNX model file is missing."""
     import json
     from inference import SARClassifier
@@ -904,10 +905,10 @@ def test_predict_upload_missing_model_returns_503(monkeypatch):
     monkeypatch.setattr(inference, "MODEL_PATH", Path("nonexistent_sar_classifier.onnx"))
     monkeypatch.setattr(SARClassifier, "_session", None)
 
-    sample = load_sample("ship_1.npz")
+    sample = synthetic_chip
     payload = {
-        "band_1": sample["band_1"].tolist(),
-        "band_2": sample["band_2"].tolist(),
+        "band_1": sample["band_1"],
+        "band_2": sample["band_2"],
         "inc_angle": float(sample["inc_angle"]),
     }
     json_bytes = json.dumps(payload).encode("utf-8")
@@ -923,7 +924,7 @@ def test_predict_upload_missing_model_returns_503(monkeypatch):
     assert "/" not in detail and "\\" not in detail
 
 
-def test_predict_angle_sweep_missing_model_returns_503(monkeypatch):
+def test_predict_angle_sweep_missing_model_returns_503(monkeypatch, synthetic_chip):
     """Verify /api/predict/angle-sweep returns 503 when the ONNX model file is missing."""
     from inference import SARClassifier
     import inference
@@ -931,10 +932,10 @@ def test_predict_angle_sweep_missing_model_returns_503(monkeypatch):
     monkeypatch.setattr(inference, "MODEL_PATH", Path("nonexistent_sar_classifier.onnx"))
     monkeypatch.setattr(SARClassifier, "_session", None)
 
-    sample = load_sample("ship_1.npz")
+    sample = synthetic_chip
     resp = client.post("/api/predict/angle-sweep", json={
-        "band_1": sample["band_1"].tolist(),
-        "band_2": sample["band_2"].tolist(),
+        "band_1": sample["band_1"],
+        "band_2": sample["band_2"],
     })
     monkeypatch.setattr(SARClassifier, "_session", None)
 
@@ -944,7 +945,7 @@ def test_predict_angle_sweep_missing_model_returns_503(monkeypatch):
     assert "/" not in detail and "\\" not in detail
 
 
-def test_predict_compare_missing_resnet_returns_503(monkeypatch):
+def test_predict_compare_missing_resnet_returns_503(monkeypatch, synthetic_chip):
     """Verify /api/predict/compare returns 503 when the ResNet ONNX model is missing."""
     from inference import SARClassifier
     import inference
@@ -952,10 +953,10 @@ def test_predict_compare_missing_resnet_returns_503(monkeypatch):
     monkeypatch.setattr(inference, "MODEL_PATH", Path("nonexistent_sar_classifier.onnx"))
     monkeypatch.setattr(SARClassifier, "_session", None)
 
-    sample = load_sample("ship_1.npz")
+    sample = synthetic_chip
     resp = client.post("/api/predict/compare", json={
-        "band_1": sample["band_1"].tolist(),
-        "band_2": sample["band_2"].tolist(),
+        "band_1": sample["band_1"],
+        "band_2": sample["band_2"],
         "inc_angle": sample["inc_angle"],
     })
     monkeypatch.setattr(SARClassifier, "_session", None)
@@ -966,7 +967,7 @@ def test_predict_compare_missing_resnet_returns_503(monkeypatch):
     assert "/" not in detail and "\\" not in detail
 
 
-def test_predict_compare_missing_xgboost_returns_503(monkeypatch):
+def test_predict_compare_missing_xgboost_returns_503(monkeypatch, synthetic_chip):
     """Verify /api/predict/compare returns 503 when the XGBoost model is missing."""
     require_onnx_model()
     from xgb_inference import XGBoostBaselineClassifier
@@ -975,10 +976,10 @@ def test_predict_compare_missing_xgboost_returns_503(monkeypatch):
     monkeypatch.setattr(xgb_inference, "MODEL_PATH", Path("nonexistent_xgb_baseline.json"))
     monkeypatch.setattr(XGBoostBaselineClassifier, "_booster", None)
 
-    sample = load_sample("ship_1.npz")
+    sample = synthetic_chip
     resp = client.post("/api/predict/compare", json={
-        "band_1": sample["band_1"].tolist(),
-        "band_2": sample["band_2"].tolist(),
+        "band_1": sample["band_1"],
+        "band_2": sample["band_2"],
         "inc_angle": sample["inc_angle"],
     })
     monkeypatch.setattr(XGBoostBaselineClassifier, "_booster", None)
@@ -989,7 +990,7 @@ def test_predict_compare_missing_xgboost_returns_503(monkeypatch):
     assert "/" not in detail and "\\" not in detail
 
 
-def test_predict_gradcam_missing_model_returns_503(monkeypatch):
+def test_predict_gradcam_missing_model_returns_503(monkeypatch, synthetic_chip):
     """Verify /api/predict/gradcam returns 503 with note that Grad-CAM is optional when Keras model is missing."""
     from gradcam import GradCamService
     import gradcam
@@ -997,10 +998,10 @@ def test_predict_gradcam_missing_model_returns_503(monkeypatch):
     monkeypatch.setattr(gradcam, "KERAS_MODEL_PATH", Path("nonexistent_best_resnet_fusion.keras"))
     monkeypatch.setattr(GradCamService, "_model", None)
 
-    sample = load_sample("ship_1.npz")
+    sample = synthetic_chip
     resp = client.post("/api/predict/gradcam", json={
-        "band_1": sample["band_1"].tolist(),
-        "band_2": sample["band_2"].tolist(),
+        "band_1": sample["band_1"],
+        "band_2": sample["band_2"],
         "inc_angle": sample["inc_angle"],
     })
     monkeypatch.setattr(GradCamService, "_model", None)

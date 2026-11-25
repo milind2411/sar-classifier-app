@@ -9,7 +9,13 @@ Then visit http://localhost:8000/docs for interactive API docs.
 
 import asyncio
 import os
+import sys
 from contextlib import asynccontextmanager
+
+# Avoid OpenBLAS multi-thread virtual-memory exhaustion during startup on low-commit Windows hosts
+# unless the caller explicitly configured OPENBLAS_NUM_THREADS.
+if sys.platform == "win32":
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder

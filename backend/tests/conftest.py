@@ -42,3 +42,25 @@ def reset_rate_limiter():
     limiter.reset()
     yield
     limiter.reset()
+
+
+@pytest.fixture
+def synthetic_chip():
+    """
+    Deterministic synthetic chip fixture for unit, contract, and pipeline testing.
+
+    TEST-ONLY: This fixture generates purely synthetic pseudo-random numbers in a plausible
+    SAR dB range (-35.0 to -5.0 dB) for pipeline contracts, schema validation, concurrency,
+    logging, rate-limiting, and error-handling verification.
+    It does NOT contain real radar imagery or Kaggle competition data.
+    """
+    import numpy as np
+    rng = np.random.RandomState(42)
+    band_1 = (rng.uniform(-35.0, -5.0, 5625)).astype(float).tolist()
+    band_2 = (rng.uniform(-35.0, -10.0, 5625)).astype(float).tolist()
+    return {
+        "band_1": band_1,
+        "band_2": band_2,
+        "inc_angle": 39.5,
+        "label": 0,
+    }
