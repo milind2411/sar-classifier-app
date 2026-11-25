@@ -149,3 +149,40 @@ class HealthResponse(BaseModel):
     status: str = Field(..., description="System health status ('ok')")
 
 
+# ─── Phase 22: Full-Scene Ingestion & CFAR Prescreener ───────────────────────
+
+class CFARTarget(BaseModel):
+    """A single target detection returned by the CFAR prescreener."""
+    target_id: str = Field(..., description="Unique target identifier (e.g. 'T001')")
+    row: int = Field(..., description="Top-left row in the full scene (pixels)")
+    col: int = Field(..., description="Top-left column in the full scene (pixels)")
+    center_row: int = Field(..., description="Center row of the detection chip (pixels)")
+    center_col: int = Field(..., description="Center column of the detection chip (pixels)")
+    chip_rows: int = Field(default=75, description="Chip height in pixels")
+    chip_cols: int = Field(default=75, description="Chip width in pixels")
+    cfar_snr_db: float = Field(..., description="CFAR detection SNR in dB above clutter threshold")
+    band_1: List[float] = Field(
+        ..., min_length=CHIP_LENGTH, max_length=CHIP_LENGTH,
+        description="Flattened 75×75 HH chip extracted from scene"
+    )
+    band_2: List[float] = Field(
+        ..., min_length=CHIP_LENGTH, max_length=CHIP_LENGTH,
+        description="Flattened 75×75 HV chip extracted from scene"
+    )
+    inc_angle: float = Field(..., description="Incidence angle passed through from scene metadata")
+
+
+class SceneManifest(BaseModel):
+    """Full-scene ingestion result: scene metadata + list of CFAR-detected targets."""
+    scene_id: str = Field(..., description="Unique scene identifier")
+    scene_rows: int = Field(..., description="Full scene height in pixels")
+    scene_cols: int = Field(..., description="Full scene width in pixels")
+    tile_size: int = Field(default=75, description="Chip tile size used for extraction")
+    overlap: float = Field(default=0.5, description="Tile overlap fraction used during sliding window")
+    cfar_guard_size: int = Field(..., description="CFAR guard window half-size used")
+    cfar_train_size: int = Field(..., description="CFAR training window half-size used")
+    cfar_threshold_factor: float = Field(..., description="CFAR threshold scaling factor (Pfa-equivalent)")
+    num_detections: int = Field(..., description="Number of CFAR targets detected before deduplication")
+    targets: List[CFARTarget] = Field(..., description="List of detected CFAR targets with extracted chips")
+
+
