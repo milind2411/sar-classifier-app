@@ -28,6 +28,7 @@ from slowapi.middleware import SlowAPIMiddleware
 
 from logging_config import setup_logging, get_logger
 from routers import predict as predict_router
+from routers import samples as samples_router
 from gradcam import GradCamService
 from limiter import limiter
 from schemas import HealthResponse
@@ -157,6 +158,7 @@ app.add_middleware(
 )
 
 app.include_router(predict_router.router, prefix="/api", tags=["prediction"])
+app.include_router(samples_router.router, prefix="/api", tags=["datasets"])
 
 
 @app.get("/health", response_model=HealthResponse, tags=["meta"])
