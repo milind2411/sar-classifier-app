@@ -8,7 +8,11 @@ Log level defaults to INFO, configurable via the LOG_LEVEL environment variable.
 
 import logging
 import os
+import re
 import sys
+from typing import Optional
+
+_SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]")
 
 DEFAULT_LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 DEFAULT_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -62,3 +66,18 @@ def get_logger(name: str = "sar_classifier") -> logging.Logger:
     if name == "sar_classifier" or name.startswith("sar_classifier."):
         return logging.getLogger(name)
     return logging.getLogger(f"sar_classifier.{name}")
+
+
+def safe_log_filename(filename: Optional[str], max_len: int = 64) -> str:
+    """
+    Sanitize an untrusted upload filename for safe structured logging.
+    Strips directory paths (via os.path.basename) and replaces any character
+    outside [A-Za-z0-9._-] with '_', preventing log injection and path leaks.
+    """
+    if not filename:
+        return "unnamed"
+    base = os.path.basename(filename.replace("\\", "/"))
+    sanitized = _SAFE_FILENAME_RE.sub("_", base)
+    if not sanitized or sanitized in {".", ".."}:
+        return "unnamed"
+    return sanitized[:max_len]
