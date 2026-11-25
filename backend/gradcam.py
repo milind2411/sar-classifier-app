@@ -59,7 +59,7 @@ class GradCamService:
                             "available from the ONNX graph) - copy best_resnet_fusion.keras "
                             "into backend/models/."
                         )
-                    cls._model = tf.keras.models.load_model(str(KERAS_MODEL_PATH))
+                    cls._model = tf.keras.models.load_model(str(KERAS_MODEL_PATH), compile=False)
                     logger.info("Grad-CAM Keras model loaded successfully.")
 
     @classmethod

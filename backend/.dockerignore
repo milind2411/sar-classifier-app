@@ -10,4 +10,9 @@ tests/
 data/predictions.db
 .git/
 .gitignore
+data/sample_chips
+data/sample_chips/
+local_data
+local_data/
+*.npz
 

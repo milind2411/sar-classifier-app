@@ -17,8 +17,12 @@ from pathlib import Path
 import numpy as np
 import requests
 
+import os
+
 BACKEND_URL = "http://localhost:8000"
-SAMPLES_DIR = Path(__file__).resolve().parent.parent / "data" / "sample_chips"
+SAMPLES_DIR = Path(
+    os.environ.get("SAR_SAMPLE_DIR") or (Path(__file__).resolve().parent.parent.parent / "local_data" / "sample_chips")
+)
 OUTPUT_PATH = Path(__file__).resolve().parent / "manual_gradcam_result.png"
 
 

@@ -15,9 +15,9 @@ pip install -r requirements.txt
 ## Before running: place your artifacts
 
 - `models/sar_classifier.onnx` — your exported ONNX model
-- `data/sample_chips/*.npy` — your 6 exported sample chips (ship_1.npy, ..., iceberg_3.npy)
+- `local_data/sample_chips/*.npz` (optional) — your local sample chips for validation (kept outside git)
 
-These are NOT included in this scaffold — copy them in from your Kaggle exports.
+In compliance with Kaggle competition rules, competition data chips are not redistributed with this repository. You can generate custom chips from your local dataset using `tools/make_chip.py`.
 
 ## Run the API
 
