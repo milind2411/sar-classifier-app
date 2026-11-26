@@ -8,7 +8,7 @@ Automated Target Recognition (ATR) system classifying Synthetic Aperture Radar (
 
 - **Backend (`/backend`)**: FastAPI inference service with ONNX Runtime (`v1`, `v2`, `v3`), 58-feature angle-free XGBoost (`xgb_baseline_v3.json`), CA-CFAR full-scene prescreening engine, and optional TensorFlow/Keras Grad-CAM spatial explainability (`v1`).
 - **Frontend (`/frontend`)**: React SPA with model selector (`v1` / `v2` / `v3`), false-color radar composite visualization, per-model ensemble vote breakdown, interactive target measurement ruler, split-curtain wipe comparison, batch processing, wide-area full-scene ATR surveillance, and telemetry audit analytics.
-- **Training & Evaluation (`/scripts`)**: Reproducible PyTorch Colab pipeline (`scripts/train_v3_colab.py` / `.ipynb`) and v2 OOF error audit (`scripts/audit_v2_oof_errors.py`). Note: `backend/models/sar_convnext_tiny_v3.onnx` (`106 MB`) exceeds GitHub's 100 MB file limit and is excluded in `.gitignore` (kept local-only; when absent, `/api/predict` automatically falls back to `v2`).
+- **Training & Evaluation (`/scripts`)**: Reproducible PyTorch Colab pipeline (`scripts/train_v3_colab.py` / `.ipynb`) and v2 OOF error audit (`scripts/audit_v2_oof_errors.py`). (`sar_convnext_tiny_v3.onnx` uses FP16 weight storage at `53.2 MB` so the entire `v3` ensemble ships directly in git under GitHub's 100 MB limit; if omitted locally, `/api/predict` falls back to `v2`.)
 
 ## CI Workflow
 

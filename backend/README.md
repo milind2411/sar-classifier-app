@@ -16,7 +16,7 @@ pip install -r requirements.txt
 
 ## Before running: place your artifacts
 
-- `models/v3_config.json`, `models/xgb_baseline_v3.json`, `models/sar_densenet121_crop45_v3.onnx`, `models/sar_small_cnn_raw_v3_fold0..4.onnx` — v3 artifacts (plus `models/sar_convnext_tiny_v3.onnx`, 106 MB, kept local-only in `.gitignore`; when absent, `resolve_default_model()` falls back to `v2`)
+- `models/v3_config.json`, `models/xgb_baseline_v3.json`, `models/sar_densenet121_crop45_v3.onnx`, `models/sar_small_cnn_raw_v3_fold0..4.onnx`, `models/sar_convnext_tiny_v3.onnx` (`53.2 MB` FP16 weight storage) — v3 ensemble artifacts (falls back to `v2` if any v3 artifact is absent)
 - `models/v2_config.json`, `models/sar_effv2s_v2.onnx`, `models/sar_small_cnn_v2.onnx` — v2 ensemble artifacts
 - `models/sar_classifier.onnx` — exported ResNet50 v1 ONNX model
 - `local_data/sample_chips/*.npz` (optional) — your local sample chips for validation (kept outside git)
@@ -38,7 +38,7 @@ test `/api/predict` directly in the browser before wiring up the frontend.
 pytest tests -v
 ```
 
-Tests will `skip` (not fail) if optional local-only artifacts (`best_resnet_fusion.keras`, `sar_convnext_tiny_v3.onnx`, or `local_data/sample_chips/`) aren't in place.
+Tests will `skip` (not fail) if optional local-only artifacts (`best_resnet_fusion.keras` or `local_data/sample_chips/`) aren't in place.
 
 ## API Endpoints
 
