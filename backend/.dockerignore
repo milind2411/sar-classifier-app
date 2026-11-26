@@ -15,4 +15,6 @@ data/sample_chips/
 local_data
 local_data/
 *.npz
+*.bak
+
 

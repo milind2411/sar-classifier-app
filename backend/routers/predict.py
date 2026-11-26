@@ -15,8 +15,9 @@ from schemas import (
     AngleSweepPoint, GradCamOutput, ModelComparisonOutput,
     ModelPredictionResult, ModelConsensus, RadarTextureHighlights,
     RadarQualityTelemetry, BatchChipInput, BatchPredictionOutput,
-    PredictionHistoryItem, ModelVoteOutput
+    PredictionHistoryItem, ModelVoteOutput, ModelsInfoResponse
 )
+import inference as inference_v1
 from inference import SARClassifier, DEFAULT_SWEEP_ANGLES
 from inference_v2 import SARClassifierV2
 from inference_v3 import SARClassifierV3
@@ -70,6 +71,11 @@ def _classify(model: str, band_1, band_2, inc_angle):
         return _format_ensemble_fields("v3", SARClassifierV3.predict(band_1, band_2, inc_angle)), V3_NAME
     if model == "v2":
         return _format_ensemble_fields("v2", SARClassifierV2.predict(band_1, band_2, inc_angle)), V2_NAME
+    if inc_angle is None:
+        raise HTTPException(
+            status_code=400,
+            detail="inc_angle is required when model='v1' (use v2 or v3 for angle-free inference)",
+        )
     prob, predicted_class, confidence = SARClassifier.predict(band_1, band_2, inc_angle)
     return {"probability_iceberg": prob, "predicted_class": predicted_class, "confidence": confidence}, V1_NAME
 
@@ -78,6 +84,8 @@ def _classify_or_http_error(model: str, band_1, band_2, inc_angle, context: str,
     """Run _classify and translate missing-model or runtime errors into clean HTTP exceptions."""
     try:
         return _classify(model, band_1, band_2, inc_angle)
+    except HTTPException:
+        raise
     except FileNotFoundError as e:
         suffix = f" at index {idx}" if idx is not None else ""
         logger.error("%s failed%s - model file missing: %s", context, suffix, e)
@@ -87,6 +95,23 @@ def _classify_or_http_error(model: str, band_1, band_2, inc_angle, context: str,
         suffix = f" at index {idx}" if idx is not None else ""
         logger.warning("%s calculation failed%s: %s", context, suffix, err_text)
         raise HTTPException(status_code=400, detail=f"Prediction failed{suffix}: {err_text}")
+
+
+@router.get("/models", response_model=ModelsInfoResponse)
+def get_models():
+    """Return available classification engines, resolved default model, and dynamic v3 metadata."""
+    available_models = []
+    if inference_v1.MODEL_PATH.exists():
+        available_models.append("v1")
+    if SARClassifierV2.is_available():
+        available_models.append("v2")
+    if SARClassifierV3.is_available():
+        available_models.append("v3")
+    return {
+        "default_model": resolve_default_model(),
+        "available_models": available_models,
+        "v3": SARClassifierV3.get_metadata(),
+    }
 
 
 MAX_UPLOAD_SIZE_BYTES = 2 * 1024 * 1024  # 2MB limit (typical chips are ~46KB .npz or ~200KB .json)
@@ -99,7 +124,8 @@ def predict(chip: ChipInput, model: Optional[ModelChoice] = None):
     Defaults to v3 when v3 weights are present, otherwise falls back to v2.
     """
     selected_model = model or resolve_default_model()
-    logger.info("Single chip prediction requested (model=%s, inc_angle=%.2f°)", selected_model, chip.inc_angle)
+    angle_str = f"{chip.inc_angle:.2f}°" if chip.inc_angle is not None else "none"
+    logger.info("Single chip prediction requested (model=%s, inc_angle=%s)", selected_model, angle_str)
     fields, model_used = _classify_or_http_error(
         selected_model, chip.band_1, chip.band_2, chip.inc_angle, context="Prediction"
     )
@@ -179,7 +205,7 @@ def _process_upload_sync(contents: bytes, ext: str, selected_model: str):
             detail=f"Invalid file payload: expected a dictionary/object, got {type(data).__name__}",
         )
 
-    missing_fields = [f for f in ["band_1", "band_2", "inc_angle"] if f not in data]
+    missing_fields = [f for f in ["band_1", "band_2"] if f not in data]
     if missing_fields:
         logger.warning("Upload rejected: missing fields %s (format='%s')", missing_fields, ext)
         raise HTTPException(
@@ -189,12 +215,14 @@ def _process_upload_sync(contents: bytes, ext: str, selected_model: str):
 
     band_1 = data["band_1"]
     band_2 = data["band_2"]
-    inc_angle_val = data["inc_angle"]
+    inc_angle_val = data.get("inc_angle")
 
     if hasattr(band_1, "tolist"):
         band_1 = band_1.tolist()
     if hasattr(band_2, "tolist"):
         band_2 = band_2.tolist()
+    if hasattr(inc_angle_val, "item") and np.ndim(inc_angle_val) == 0:
+        inc_angle_val = inc_angle_val.item()
 
     if not isinstance(band_1, (list, tuple)) or len(band_1) != 5625:
         length_str = str(len(band_1)) if hasattr(band_1, "__len__") else "non-sequence"
@@ -229,20 +257,28 @@ def _process_upload_sync(contents: bytes, ext: str, selected_model: str):
             detail="Band array values must be finite numbers (NaN and Infinity are not permitted)",
         )
 
-    try:
-        inc_angle = float(inc_angle_val)
-    except (ValueError, TypeError) as e:
-        logger.warning("Upload rejected: invalid angle (format='%s'): %s", ext, e)
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid incidence angle: {e}",
-        )
+    inc_angle: Optional[float] = None
+    if inc_angle_val is not None and str(inc_angle_val).strip().lower() not in ("", "na", "none"):
+        try:
+            inc_angle = float(inc_angle_val)
+        except (ValueError, TypeError) as e:
+            logger.warning("Upload rejected: invalid angle (format='%s'): %s", ext, e)
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid incidence angle: {e}",
+            )
 
-    if not math.isfinite(inc_angle) or not (0.0 <= inc_angle <= 90.0):
-        logger.warning("Upload rejected: angle %s out of bounds (format='%s')", inc_angle_val, ext)
+        if not math.isfinite(inc_angle) or not (15.0 <= inc_angle <= 60.0):
+            logger.warning("Upload rejected: angle %s out of bounds (format='%s')", inc_angle_val, ext)
+            raise HTTPException(
+                status_code=400,
+                detail=f"Incidence angle {inc_angle_val} out of valid range [15, 60] degrees",
+            )
+    elif selected_model == "v1":
+        logger.warning("Upload rejected: missing inc_angle for v1 (format='%s')", ext)
         raise HTTPException(
             status_code=400,
-            detail=f"Incidence angle {inc_angle_val} out of valid range [0, 90] degrees",
+            detail="Missing required field(s): inc_angle (required when model='v1')",
         )
 
     fields, model_used = _classify_or_http_error(
@@ -366,6 +402,11 @@ def gradcam(request: Request, response: Response, chip: ChipInput):
     Compute a Grad-CAM explainability heatmap for a chip, showing which
     regions of the image most influenced the model's prediction.
     """
+    if chip.inc_angle is None:
+        raise HTTPException(
+            status_code=400,
+            detail="inc_angle is required for ResNet50 (v1) Grad-CAM attribution",
+        )
     logger.info("Grad-CAM requested (inc_angle=%.2f°)", chip.inc_angle)
     try:
         heatmap, layer_used = GradCamService.compute_heatmap(
@@ -395,6 +436,11 @@ def compare_models(request: Request, response: Response, chip: ChipInput):
     Run multi-model comparison: ResNet50 Deep Learning vs. GLCM + XGBoost Baseline.
     Evaluates agreement, probability delta, inference latencies, and radar texture highlights.
     """
+    if chip.inc_angle is None:
+        raise HTTPException(
+            status_code=400,
+            detail="inc_angle is required for ResNet50 (v1) model comparison",
+        )
     logger.info("Multi-model comparison requested (inc_angle=%.2f°)", chip.inc_angle)
     # 1. ResNet50 Inference
     try:

@@ -16,10 +16,15 @@ export default function Dropzone({ onChipLoaded, disabled, compact = false }) {
         if (name.endsWith('.json')) {
           const text = await file.text();
           const data = JSON.parse(text);
-          if (!data.band_1 || !data.band_2 || data.inc_angle == null) {
-            throw new Error('JSON must contain band_1, band_2, and inc_angle');
+          if (!data.band_1 || !data.band_2) {
+            throw new Error('JSON must contain band_1 and band_2');
           }
-          onChipLoaded({ ...data, name });
+          const rawAngle = data.inc_angle;
+          const parsedAngle =
+            rawAngle != null && String(rawAngle).toLowerCase() !== 'na' && rawAngle !== '' && Number.isFinite(Number(rawAngle))
+              ? Number(rawAngle)
+              : null;
+          onChipLoaded({ ...data, inc_angle: parsedAngle, name });
         } else if (name.endsWith('.npy')) {
           const buf = await file.arrayBuffer();
           const chip = parseNpy(buf);

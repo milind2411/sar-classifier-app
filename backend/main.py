@@ -31,6 +31,7 @@ from routers import predict as predict_router
 from routers import samples as samples_router
 from routers import scene as scene_router
 from gradcam import GradCamService
+from inference import SARClassifier
 from inference_v2 import SARClassifierV2
 from inference_v3 import SARClassifierV3
 from limiter import limiter
@@ -197,4 +198,13 @@ app.include_router(scene_router.router, prefix="/api", tags=["scene"])
 @app.get("/health", response_model=HealthResponse, tags=["meta"])
 @app.get("/api/health", response_model=HealthResponse, tags=["meta"])
 def health():
-    return {"status": "ok"}
+    return {
+        "status": "ok",
+        "default_model": predict_router.resolve_default_model(),
+        "v3_available": SARClassifierV3.is_available(),
+        "models_loaded": {
+            "v1": SARClassifier._session is not None,
+            "v2": SARClassifierV2._sessions is not None,
+            "v3": SARClassifierV3._sessions is not None,
+        },
+    }

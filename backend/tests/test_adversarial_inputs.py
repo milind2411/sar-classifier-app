@@ -331,24 +331,24 @@ def test_upload_file_size_exceeded_413():
 # =====================================================================
 
 def test_angle_boundaries_valid():
-    """Incidence angles exactly 0.0 and 90.0 must be accepted."""
-    payload_0 = {"band_1": VALID_BAND_1, "band_2": VALID_BAND_2, "inc_angle": 0.0}
-    res_0 = client.post("/api/predict", json=payload_0)
-    assert res_0.status_code == 200
+    """Incidence angles at boundaries 15.0 and 60.0 (and omitted for v2/v3) must be accepted."""
+    payload_15 = {"band_1": VALID_BAND_1, "band_2": VALID_BAND_2, "inc_angle": 15.0}
+    res_15 = client.post("/api/predict", json=payload_15)
+    assert res_15.status_code == 200
 
-    payload_90 = {"band_1": VALID_BAND_1, "band_2": VALID_BAND_2, "inc_angle": 90.0}
-    res_90 = client.post("/api/predict", json=payload_90)
-    assert res_90.status_code == 200
+    payload_60 = {"band_1": VALID_BAND_1, "band_2": VALID_BAND_2, "inc_angle": 60.0}
+    res_60 = client.post("/api/predict", json=payload_60)
+    assert res_60.status_code == 200
 
 
 def test_angle_out_of_bounds_rejected():
-    """Angles outside [0.0, 90.0] must be rejected with 422 or 400."""
-    # Negative angle
-    res_neg = client.post("/api/predict", json={"band_1": VALID_BAND_1, "band_2": VALID_BAND_2, "inc_angle": -0.001})
-    assert res_neg.status_code == 422
+    """Angles outside [15.0, 60.0] must be rejected with 422 or 400."""
+    # Below 15 degrees
+    res_low = client.post("/api/predict", json={"band_1": VALID_BAND_1, "band_2": VALID_BAND_2, "inc_angle": 14.999})
+    assert res_low.status_code == 422
 
-    # Over 90 degrees
-    res_over = client.post("/api/predict", json={"band_1": VALID_BAND_1, "band_2": VALID_BAND_2, "inc_angle": 90.001})
+    # Over 60 degrees
+    res_over = client.post("/api/predict", json={"band_1": VALID_BAND_1, "band_2": VALID_BAND_2, "inc_angle": 60.001})
     assert res_over.status_code == 422
 
     # Non-numeric angle
@@ -357,7 +357,7 @@ def test_angle_out_of_bounds_rejected():
 
 
 def test_upload_angle_out_of_bounds_400():
-    """Uploaded chip with angle outside [0, 90] must return HTTP 400."""
+    """Uploaded chip with angle outside [15, 60] must return HTTP 400."""
     payload = {
         "band_1": VALID_BAND_1,
         "band_2": VALID_BAND_2,
@@ -367,7 +367,7 @@ def test_upload_angle_out_of_bounds_400():
     files = {"file": ("chip.json", io.BytesIO(raw_json), "application/json")}
     response = client.post("/api/predict/upload", files=files)
     assert response.status_code == 400
-    assert "out of valid range [0, 90]" in response.json()["detail"]
+    assert "out of valid range [15, 60]" in response.json()["detail"]
 
 
 # =====================================================================

@@ -76,7 +76,13 @@ export default function ScenePage() {
   useDocumentTitle('Scene Viewer | SAR Classifier');
   const shouldReduceMotion = useReducedMotion();
   const navigate = useNavigate();
-  const { loadChip, selectedModel, setSelectedModel } = useChip();
+  const { loadChip, selectedModel, setSelectedModel, modelsInfo } = useChip();
+  const availableOptions = (() => {
+    const allowed = modelsInfo?.available_models;
+    if (!allowed || allowed.length === 0) return MODEL_OPTIONS;
+    const filtered = MODEL_OPTIONS.filter((m) => allowed.includes(m.id));
+    return filtered.length > 0 ? filtered : MODEL_OPTIONS;
+  })();
 
   const [dragOver, setDragOver] = useState(false);
   const [file, setFile] = useState(null);
@@ -329,8 +335,8 @@ export default function ScenePage() {
         >
           <div
             className={`relative border-2 border-dashed rounded-md p-10 flex flex-col items-center gap-4 text-center transition-colors ${dragOver
-                ? 'border-cool bg-cool-soft'
-                : 'border-rule-2 bg-paper-2 hover:bg-paper-3'
+              ? 'border-cool bg-cool-soft'
+              : 'border-rule-2 bg-paper-2 hover:bg-paper-3'
               } ${loading ? 'opacity-60 pointer-events-none' : ''}`}
             onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
             onDragLeave={() => setDragOver(false)}
@@ -484,7 +490,7 @@ export default function ScenePage() {
             </button>
 
             <div className="flex items-center p-0.5 bg-paper-2 border border-rule rounded-md" role="group" aria-label="Classification model selection">
-              {MODEL_OPTIONS.map((m) => {
+              {availableOptions.map((m) => {
                 const active = selectedModel === m.id;
                 const activeCls = m.usesIncAngle
                   ? 'bg-cool-soft text-cool border border-cool/40 font-semibold'
@@ -494,9 +500,8 @@ export default function ScenePage() {
                     key={m.id}
                     type="button"
                     onClick={() => setSelectedModel(m.id)}
-                    className={`px-2 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-cool active:translate-y-px ${
-                      active ? activeCls : 'text-muted hover:text-ink border border-transparent'
-                    }`}
+                    className={`px-2 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-cool active:translate-y-px ${active ? activeCls : 'text-muted hover:text-ink border border-transparent'
+                      }`}
                     title={m.selectorTitle}
                   >
                     {m.pillLabel}
@@ -532,8 +537,8 @@ export default function ScenePage() {
                   type="button"
                   onClick={() => setColormap(cm)}
                   className={`px-2 py-1 text-xs rounded border transition-colors whitespace-nowrap cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-cool active:translate-y-px ${colormap === cm
-                      ? 'bg-cool-soft border-cool/40 text-cool'
-                      : 'text-muted bg-paper-2 border-rule hover:text-ink'
+                    ? 'bg-cool-soft border-cool/40 text-cool'
+                    : 'text-muted bg-paper-2 border-rule hover:text-ink'
                     }`}
                 >
                   {cm}
@@ -755,8 +760,8 @@ function TargetCard({ target, verdict, isSelected, colormap, onSelect, onTriage 
   return (
     <div
       className={`p-2.5 rounded-md border transition-colors ${isSelected
-          ? 'border-cool/50 bg-cool-soft'
-          : 'border-rule bg-paper-2 hover:border-rule-2 hover:bg-paper-3'
+        ? 'border-cool/50 bg-cool-soft'
+        : 'border-rule bg-paper-2 hover:border-rule-2 hover:bg-paper-3'
         }`}
     >
       <div className="flex items-center justify-between gap-2">
@@ -869,14 +874,22 @@ function TargetInspector({ target, verdict, colormap, onTriage, onClose }) {
             </div>
           </div>
 
-          {verdict?.needs_review && (
+          {verdict?.needs_review === true && (
             <div className="mb-3 px-3 py-2 rounded-md bg-accent-soft border border-accent/35 text-accent text-xs flex items-center justify-between">
               <span className="font-semibold flex items-center gap-1.5">
                 <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
                 </svg>
-                Needs human review
+                Needs Analyst Review
               </span>
+              <span className="num text-xs text-ink-2">
+                Threshold {getReviewThreshold(verdict, verdict?.model_version || selectedModel)}
+              </span>
+            </div>
+          )}
+          {verdict?.needs_review === false && (
+            <div className="mb-3 px-3 py-2 rounded-md bg-ok-soft border border-ok/35 text-ok text-xs flex items-center justify-between">
+              <span className="font-semibold">Auto-Accepted</span>
               <span className="num text-xs text-ink-2">
                 Threshold {getReviewThreshold(verdict, verdict?.model_version || selectedModel)}
               </span>

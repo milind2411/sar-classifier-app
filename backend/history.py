@@ -43,7 +43,7 @@ def init_db(db_path: Optional[Path] = None):
                 predicted_class TEXT NOT NULL,
                 probability_iceberg REAL NOT NULL,
                 confidence REAL NOT NULL,
-                inc_angle REAL NOT NULL,
+                inc_angle REAL,
                 model_used TEXT NOT NULL,
                 source TEXT NOT NULL
             )
@@ -84,7 +84,7 @@ def log_prediction(
     predicted_class: str,
     probability_iceberg: float,
     confidence: float,
-    inc_angle: float,
+    inc_angle: Optional[float],
     model_used: str = "resnet50",
     source: str = "predict",
     timestamp: Optional[str] = None,
@@ -116,7 +116,7 @@ def log_prediction(
                     predicted_class,
                     float(probability_iceberg),
                     float(confidence),
-                    float(inc_angle),
+                    float(inc_angle) if inc_angle is not None else None,
                     model_used,
                     source,
                 ),

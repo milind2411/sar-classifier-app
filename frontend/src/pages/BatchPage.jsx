@@ -51,7 +51,13 @@ function ChipThumbnail({ band1, band2, targetName = 'Target', predictedClass }) 
 export default function BatchPage({ onInspectChip }) {
   useDocumentTitle('Batch ATR | SAR Classifier');
   const navigate = useNavigate();
-  const { loadChip, containerVariants, itemVariants, sampleDatasets, selectedModel, setSelectedModel } = useChip();
+  const { loadChip, containerVariants, itemVariants, sampleDatasets, selectedModel, setSelectedModel, modelsInfo } = useChip();
+  const availableOptions = (() => {
+    const allowed = modelsInfo?.available_models;
+    if (!allowed || allowed.length === 0) return MODEL_OPTIONS;
+    const filtered = MODEL_OPTIONS.filter((m) => allowed.includes(m.id));
+    return filtered.length > 0 ? filtered : MODEL_OPTIONS;
+  })();
 
   const [chips, setChips] = useState([]);
   const [results, setResults] = useState([]);
@@ -112,11 +118,20 @@ export default function BatchPage({ onInspectChip }) {
         }
         const text = await file.text();
         const json = JSON.parse(text);
-        if (!json.band_1 || !json.band_2 || json.inc_angle == null) {
-          throw new Error(`File ${file.name} is missing required fields (band_1, band_2, inc_angle).`);
+        if (!json.band_1 || !json.band_2) {
+          throw new Error(`File ${file.name} is missing required fields (band_1, band_2).`);
+        }
+        const rawAngle = json.inc_angle;
+        const parsedAngle =
+          rawAngle != null && String(rawAngle).toLowerCase() !== 'na' && rawAngle !== '' && Number.isFinite(Number(rawAngle))
+            ? Number(rawAngle)
+            : null;
+        if (selectedModel === 'v1' && parsedAngle == null) {
+          throw new Error(`File ${file.name} is missing inc_angle (required when model=v1).`);
         }
         parsedChips.push({
           ...json,
+          inc_angle: parsedAngle,
           name: file.name,
         });
       }
@@ -210,7 +225,10 @@ export default function BatchPage({ onInspectChip }) {
     ships: results.filter((r) => r.predicted_class === 'ship').length,
     icebergs: results.filter((r) => r.predicted_class === 'iceberg').length,
     flaggedForReview: results.filter((r) => r.needs_review).length,
-    reviewThreshold: results.find((r) => r.review_threshold != null)?.review_threshold ?? getReviewThreshold(null, selectedModel),
+    reviewThreshold:
+      results.find((r) => r.review_threshold != null)?.review_threshold ??
+      (selectedModel === 'v3' ? modelsInfo?.v3?.review_threshold : null) ??
+      getReviewThreshold(null, selectedModel),
     avgConfidence:
       results.length > 0
         ? (results.reduce((acc, r) => acc + r.confidence, 0) / results.length) * 100
@@ -244,7 +262,7 @@ export default function BatchPage({ onInspectChip }) {
 
         <div className="flex items-center gap-2.5 flex-wrap">
           <div className="flex items-center p-0.5 bg-paper-2 border border-rule rounded-md" role="group" aria-label="Classification model selection">
-            {MODEL_OPTIONS.map((m) => {
+            {availableOptions.map((m) => {
               const active = selectedModel === m.id;
               const activeCls = m.usesIncAngle
                 ? 'bg-cool-soft text-cool border border-cool/40 font-semibold'
@@ -320,10 +338,10 @@ export default function BatchPage({ onInspectChip }) {
         <motion.div variants={itemVariants} className="p-3.5 rounded-md bg-accent-soft border border-accent/35 text-ink text-xs flex items-center gap-2.5">
           <span className="w-2 h-2 rounded-full bg-accent shrink-0" aria-hidden="true" />
           <span>
-            <strong>Speed notice for Model {selectedModel}:</strong>{' '}
+            <strong>Angle-free {getModelMeta(selectedModel).title}:</strong>{' '}
             {selectedModel === 'v3'
-              ? 'The v3 angle-free hybrid ensemble runs 6-model 8-view TTA (~1.5 s per chip on CPU; larger batches take up to ~75 seconds).'
-              : 'The v2 image-only ensemble runs 8-view test-time augmentation on EfficientNetV2-S and Small CNN (about 0.10 to 0.16 s per chip; a batch of 50 takes roughly 6 to 8 seconds).'}
+              ? 'Immune to orbit leakage; executes the 6-model hybrid ensemble in parallel (~0.75 s per chip on CPU).'
+              : 'Immune to orbit leakage; runs 8-view TTA on EfficientNetV2-S and Small CNN (~0.25 s per chip).'}
           </span>
         </motion.div>
       )}
@@ -484,11 +502,11 @@ export default function BatchPage({ onInspectChip }) {
                       <td className="py-3 px-4">
                         {res.needs_review ? (
                           <span className="badge border-accent/40 bg-accent-soft text-accent">
-                            Review
+                            Needs Analyst Review
                           </span>
                         ) : isEnsembleVersion(res.model_version) ? (
                           <span className="badge badge-ok">
-                            Accepted
+                            Auto-Accepted
                           </span>
                         ) : (
                           <span className="text-muted text-xs">-</span>
