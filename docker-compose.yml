@@ -1,0 +1,125 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# SAR Vision — Production Multi-Container Docker Compose Stack (Phase 23)
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Services
+# ────────
+#   backend   FastAPI + Uvicorn  (port 8000, internal)
+#   frontend  Nginx reverse proxy serving React SPA (port 80 / 443)
+#
+# Networking
+# ──────────
+#   sar-net   Internal bridge network — frontend contacts backend via
+#             http://backend:8000 so the backend never exposes port 8000
+#             to the host.
+#
+# Volumes
+# ───────
+#   sar-db-data   Persistent SQLite prediction history
+#   sar-model-data Optional override mount for model files
+#
+# Environment
+# ───────────
+#   Copy .env.example → .env and fill in secrets before running.
+#   Required env vars are documented in .env.example.
+#
+# Quick start
+# ───────────
+#   docker compose up --build         # foreground (dev)
+#   docker compose up --build -d      # detached (production)
+#   docker compose logs -f            # tail logs
+#   docker compose down               # stop + remove containers
+
+services:
+
+  # ── Backend: FastAPI + ONNX Runtime ────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: sar-backend
+    restart: unless-stopped
+
+    environment:
+      # Structured logging level (DEBUG | INFO | WARNING | ERROR)
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+
+      # Comma-separated list of allowed CORS origins.
+      # In production set to your real frontend domain(s).
+      ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-http://localhost}"
+
+      # Trust X-Forwarded-For from the Nginx proxy (same Docker network).
+      # The service name 'frontend' resolves to the nginx container's IP.
+      FORWARDED_ALLOW_IPS: "${FORWARDED_ALLOW_IPS:-*}"
+
+      # Disable prediction history if you prefer stateless operation.
+      HISTORY_ENABLED: "${HISTORY_ENABLED:-true}"
+
+    volumes:
+      # Persist the SQLite database across container restarts.
+      - sar-db-data:/app/data
+
+      # Optional: bind-mount real model files from the host without rebuilding.
+      # Uncomment and adjust the host path if needed.
+      # - ./backend/models:/app/models:ro
+
+    expose:
+      - "8000"  # Only reachable by the frontend service, not the host.
+
+    networks:
+      - sar-net
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"
+      interval: 15s
+      timeout: 5s
+      start_period: 30s    # Allow extra time for Grad-CAM TF pre-warming
+      retries: 3
+
+  # ── Frontend: Nginx serving pre-built React SPA + reverse proxy ────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: sar-frontend
+    restart: unless-stopped
+
+    ports:
+      - "${FRONTEND_PORT:-80}:80"   # HTTP (plain)
+      # Uncomment for HTTPS (requires volume-mounted TLS certs):
+      # - "443:443"
+
+    environment:
+      # Passed into nginx at runtime if needed (currently informational only).
+      BACKEND_URL: "http://backend:8000"
+
+    networks:
+      - sar-net
+
+    depends_on:
+      backend:
+        condition: service_healthy
+
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+
+# ── Networks ──────────────────────────────────────────────────────────────────
+networks:
+  sar-net:
+    driver: bridge
+    name: sar-vision-network
+
+
+# ── Volumes ───────────────────────────────────────────────────────────────────
+volumes:
+  sar-db-data:
+    name: sar-vision-db
