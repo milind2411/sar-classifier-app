@@ -4,8 +4,12 @@ Pytest configuration and fixtures for the SAR Classifier backend test suite.
 
 import os
 import sys
+import tempfile
 from pathlib import Path
 import pytest
+
+# Keep Keras config cache inside the process temp directory rather than ~/.keras
+os.environ.setdefault("KERAS_HOME", os.path.join(tempfile.gettempdir(), "sar_keras_home"))
 
 # Ensure backend root is in sys.path
 backend_dir = Path(__file__).parent.parent
