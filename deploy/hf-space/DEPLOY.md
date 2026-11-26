@@ -102,7 +102,7 @@ cp "$REPO_DIR/backend/models/xgb_baseline_v3.json" models/
 cp "$REPO_DIR/backend/models/xgb_metadata_v3.json" models/
 cp "$REPO_DIR/backend/models/sar_densenet121_crop45_v3.onnx" models/
 cp "$REPO_DIR/backend/models/sar_small_cnn_raw_v3_fold"*.onnx models/
-# Tracked via Git LFS on HF Spaces (>100 MB); omit if you prefer automatic v2 fallback:
+# Tracked as 53.2 MB FP16w in main repo (and via Git LFS on HF Spaces); omit only if preferring v2 fallback:
 cp "$REPO_DIR/backend/models/sar_convnext_tiny_v3.onnx" models/
 # Optional: copy Keras model if Grad-CAM explainability is desired on v1
 cp "$REPO_DIR/backend/models/best_resnet_fusion.keras" models/
@@ -145,7 +145,7 @@ Copy-Item "$REPO_DIR\backend\models\xgb_baseline_v3.json" models\
 Copy-Item "$REPO_DIR\backend\models\xgb_metadata_v3.json" models\
 Copy-Item "$REPO_DIR\backend\models\sar_densenet121_crop45_v3.onnx" models\
 Copy-Item "$REPO_DIR\backend\models\sar_small_cnn_raw_v3_fold*.onnx" models\
-# Tracked via Git LFS on HF Spaces (>100 MB); omit if you prefer automatic v2 fallback:
+# Tracked as 53.2 MB FP16w in main repo (and via Git LFS on HF Spaces); omit only if preferring v2 fallback:
 Copy-Item "$REPO_DIR\backend\models\sar_convnext_tiny_v3.onnx" models\
 # Optional: copy Keras model if Grad-CAM explainability is desired on v1
 Copy-Item "$REPO_DIR\backend\models\best_resnet_fusion.keras" models\

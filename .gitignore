@@ -34,7 +34,6 @@ desktop.ini
 
 # Local-only model checkpoints & working files
 *.keras
-backend/models/sar_convnext_tiny_v3.onnx
 audit_v2_errors.csv
 .hallmark/
 .continue-here.md

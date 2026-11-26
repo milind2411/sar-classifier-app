@@ -17,7 +17,7 @@ Kaggle / Colab (offline)    →  Model Artifacts               →  Backend Serv
    training notebooks          sar_classifier.onnx (v1)         inference.py (v1)       FastAPI    ├── / (Landing Page)
    (scripts/train_v3_colab*)   sar_effv2s_v2 / small_cnn (v2)   inference_v2.py (v2)    routers/   ├── /app (Analysis Workspace — Continuous Flow)
    (not part of runtime)       densenet121 / small_cnn_raw (v3) inference_v3.py (v3)               ├── Section 1: Canvas & Classification Result (v1/v2/v3)
-                               convnext_tiny_v3 (local-only)    gradcam.py (v1 XAI)                ├── Section 2: Model Comparison (v1 vs v3 XGBoost)
+                               convnext_tiny_v3 (53 MB FP16w)   gradcam.py (v1 XAI)                ├── Section 2: Model Comparison (v1 vs v3 XGBoost)
                                xgb_baseline_v3.json             xgb_inference.py (v3 58f)          ├── Section 3: Angle Sensitivity Sweep (v1)
                                best_resnet_fusion.keras (local) radar_telemetry.py                 └── Section 4: Grad-CAM Explainability (v1)
                                                                 history.py (→ SQLite)              ├── /batch (Batch Processing Workstation)
@@ -171,7 +171,7 @@ returns raw numbers, never a rendered image.
 
 **Model update (offline, human-in-the-loop, NOT automated):** Kaggle / Colab
 notebook (`scripts/train_v3_colab.py` / `.ipynb`) → train on fold splits →
-export `.onnx` / `.json` (`v3_config.json`, `xgb_baseline_v3.json`, `sar_densenet121_crop45_v3.onnx`, `sar_small_cnn_raw_v3_fold*.onnx`, plus local-only `sar_convnext_tiny_v3.onnx`) → human places artifacts in
+export `.onnx` / `.json` (`v3_config.json`, `xgb_baseline_v3.json`, `sar_densenet121_crop45_v3.onnx`, `sar_small_cnn_raw_v3_fold*.onnx`, and FP16w `sar_convnext_tiny_v3.onnx`) → human places artifacts in
 `backend/models/` → `brain.md` updated. At no point does the running backend reach out to Kaggle or Colab itself.
 
 ---
