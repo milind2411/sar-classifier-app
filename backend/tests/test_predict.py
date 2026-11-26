@@ -35,7 +35,7 @@ else:
 
 MODELS_DIR = Path(__file__).parent.parent / "models"
 ONNX_MODEL_PATH = MODELS_DIR / "sar_classifier.onnx"
-XGB_MODEL_PATH = MODELS_DIR / "xgb_baseline.json"
+XGB_MODEL_PATH = MODELS_DIR / "xgb_baseline_v3.json"
 KERAS_MODEL_PATH = Path(os.environ.get("SAR_KERAS_MODEL_PATH", str(MODELS_DIR / "best_resnet_fusion.keras")))
 
 
@@ -161,10 +161,17 @@ def test_feature_extraction_dimension_and_validity(synthetic_chip):
         sample["band_2"],
         sample["inc_angle"]
     )
+    vec_diff_angle = extract_features_vector(
+        sample["band_1"],
+        sample["band_2"],
+        sample["inc_angle"] + 10.0,
+    )
     names = get_feature_names()
 
-    assert len(names) == 49
-    assert vec.shape == (49,)
+    assert len(names) == 58
+    assert vec.shape == (58,)
+    assert "inc_angle" not in names
+    assert np.allclose(vec, vec_diff_angle), "Extracted features must be invariant to inc_angle"
     assert not np.isnan(vec).any(), "Extracted features contain NaN"
     assert not np.isinf(vec).any(), "Extracted features contain Inf"
 
@@ -185,7 +192,8 @@ def test_xgboost_baseline_inference():
     assert pred_class in ("ship", "iceberg")
     assert 0.5 <= conf <= 1.0
     assert latency_ms < 500.0  # CPU execution < 500ms
-    assert len(feats) == 49
+    assert len(feats) == 58
+    assert "inc_angle" not in feats
 
 
 @pytest.mark.parametrize("filename,expected_label", [
@@ -337,7 +345,7 @@ def test_batch_predict_error_reports_failing_index(monkeypatch, synthetic_chip):
         return original_predict(b1, b2, angle)
 
     monkeypatch.setattr(SARClassifier, "predict", mock_predict)
-    response = client.post("/api/predict/batch", json=payload)
+    response = client.post("/api/predict/batch?model=v1", json=payload)
     assert response.status_code == 400
     assert "index 1" in response.json()["detail"]
 
@@ -510,8 +518,18 @@ def test_predict_increments_history_count(synthetic_chip):
     latest = updated_history[0]
     assert latest["predicted_class"] in ("ship", "iceberg")
     assert latest["source"] == "predict"
-    assert latest["model_used"] == "resnet50"
+    assert latest["model_used"] in ("ensemble_v2", "ensemble_v3")
     assert latest["inc_angle"] == pytest.approx(float(sample["inc_angle"]), abs=1e-4)
+
+    resp_v1 = client.post("/api/predict?model=v1", json={
+        "band_1": sample["band_1"],
+        "band_2": sample["band_2"],
+        "inc_angle": float(sample["inc_angle"]),
+    })
+    assert resp_v1.status_code == 200
+    v1_history = get_history(limit=200)
+    assert len(v1_history) == initial_count + 2
+    assert v1_history[0]["model_used"] == "resnet50"
 
 
 def test_history_endpoint_returns_newest_first_order():
@@ -689,7 +707,8 @@ def test_xgboost_service_double_checked_locking_concurrent(monkeypatch, syntheti
     assert len(results) == 10
     for prob, pred_class, conf, latency, feats in results:
         assert pred_class in ("ship", "iceberg")
-        assert len(feats) == 49
+        assert len(feats) == 58
+        assert "inc_angle" not in feats
 
     assert load_count == 1, f"Expected exactly 1 XGBoost load, got {load_count}"
 
@@ -857,7 +876,7 @@ def test_predict_missing_model_returns_503(monkeypatch, synthetic_chip):
     monkeypatch.setattr(SARClassifier, "_session", None)
 
     sample = synthetic_chip
-    resp = client.post("/api/predict", json={
+    resp = client.post("/api/predict?model=v1", json={
         "band_1": sample["band_1"],
         "band_2": sample["band_2"],
         "inc_angle": sample["inc_angle"],
@@ -881,7 +900,7 @@ def test_predict_batch_missing_model_returns_503(monkeypatch, synthetic_chip):
     monkeypatch.setattr(SARClassifier, "_session", None)
 
     sample = synthetic_chip
-    resp = client.post("/api/predict/batch", json={
+    resp = client.post("/api/predict/batch?model=v1", json={
         "chips": [{
             "band_1": sample["band_1"],
             "band_2": sample["band_2"],
@@ -913,7 +932,7 @@ def test_predict_upload_missing_model_returns_503(monkeypatch, synthetic_chip):
     }
     json_bytes = json.dumps(payload).encode("utf-8")
     resp = client.post(
-        "/api/predict/upload",
+        "/api/predict/upload?model=v1",
         files={"file": ("test_chip.json", json_bytes, "application/json")}
     )
     monkeypatch.setattr(SARClassifier, "_session", None)

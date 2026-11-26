@@ -1,195 +1,236 @@
 """
-Feature extraction pipeline for classical SAR classification (GLCM + Statistical moments).
+Angle-free feature extraction pipeline for classical SAR baseline and v3 stacking.
 
-Extracts 49 texture and radar scattering descriptors from raw Sentinel-1 SAR chips
-to feed the XGBoost baseline classifier.
+Extracts 58 texture, clutter, radiometry, and morphology descriptors from raw Sentinel-1 chips:
+- 24 GLCM Haralick features (`contrast`, `homogeneity`, `energy`, `correlation` at d in [1, 2])
+  on 5x5 Lee-filtered HH, HV, and (HH - HV) using (1, 99) percentile 16-level quantization.
+- 24 statistical & clutter descriptors (`mean`, `std`, `max`, `min`, `skew`, `kurt`,
+  `peak_to_mean`, `center_delta`) on 5x5 Lee-filtered HH, HV, and (HH - HV).
+- 10 raw dB radiometry & target morphology features (`morph_area`, `morph_eccentricity`,
+  `morph_axis_ratio`, `morph_solidity`, `raw_pbr_hh`, `raw_pbr_hv`, `raw_tcr_db`,
+  `center_log_lin_power`, `lee7_atten_hh_db`, `raw_pol_peak_diff`).
 
-Feature breakdown:
-- GLCM Haralick Textures (24 features):
-  - contrast, homogeneity, energy, correlation
-  - distances d in [1, 2], averaged across 4 orientations (0, 45, 90, 135 deg)
-  - computed on filtered HH, filtered HV, and difference (HH - HV)
-- First-Order Radar Statistics & Clutter (24 features):
-  - mean, std, max, min, skewness, kurtosis, peak-to-mean clutter ratio, center-to-total energy fraction
-  - computed on filtered HH, filtered HV, and difference (HH - HV)
-- Satellite Incidence Angle (1 feature):
-  - inc_angle
-
-Single source of truth for classical ML feature representation.
+Strictly excludes satellite incidence angle (`inc_angle`) from all outputs.
 """
 
-from typing import Dict, List, Tuple
+import math
+from typing import Dict, List, Optional
 import numpy as np
+from scipy.ndimage import label as nd_label
+from scipy.spatial import ConvexHull
 
-from preprocessing.sar_preprocessing import lee_filter
+from preprocessing.preprocessing_v2 import lee_filter_v2
+from preprocessing.sar_preprocessing import CHIP_SIZE, lee_filter
 
 N_LEVELS = 16
-GLCM_DISTANCES = [1, 2]
-GLCM_DIRECTIONS = [(0, 1), (-1, 1), (-1, 0), (-1, -1)]  # 0, 45, 90, 135 deg
+GLCM_OFFSET_SETS = (
+    (1, [(0, 1), (-1, 1), (-1, 0), (-1, -1)]),
+    (2, [(0, 2), (-1, 1), (-2, 0), (-1, -1)]),  # skimage integer offsets for d=2 across 0, 45, 90, 135 deg
+)
+I_INDICES, J_INDICES = np.indices((N_LEVELS, N_LEVELS))
+DIFF_SQ = (I_INDICES - J_INDICES) ** 2
+HOMO_DENOM = 1.0 + DIFF_SQ
+CONNECTIVITY_8 = np.ones((3, 3), dtype=int)
+CENTER_15_SLICE = (slice(30, 45), slice(30, 45))
+CENTER_25_SLICE = (slice(25, 50), slice(25, 50))
+
+CLUTTER_MASK = np.ones((CHIP_SIZE, CHIP_SIZE), dtype=bool)
+CLUTTER_MASK[CENTER_25_SLICE] = False
+CENTER_25_MASK = ~CLUTTER_MASK
 
 
 def _quantize_band(img: np.ndarray, n_levels: int = N_LEVELS) -> np.ndarray:
-    """Quantize continuous SAR intensity map to discrete integer bins [0, n_levels-1]."""
-    mn, mx = float(np.min(img)), float(np.max(img))
-    if mx > mn:
-        scaled = (img - mn) / (mx - mn + 1e-6) * (n_levels - 1)
+    """Quantize continuous SAR dB channel into [0, n_levels-1] clipped at (1, 99) percentiles."""
+    lo, hi = np.percentile(img, (1.0, 99.0))
+    if hi > lo:
+        scaled = (img - lo) / (hi - lo + 1e-6) * (n_levels - 1)
         return np.clip(scaled.astype(np.int32), 0, n_levels - 1)
     return np.zeros_like(img, dtype=np.int32)
 
 
-def _compute_glcm_channel(
-    img: np.ndarray,
-    prefix: str,
-    n_levels: int = N_LEVELS,
-    distances: List[int] = GLCM_DISTANCES
-) -> Dict[str, float]:
-    """
-    Vectorized computation of Gray-Level Co-occurrence Matrix (GLCM) Haralick features.
-    Computes contrast, homogeneity, energy, and correlation averaged over 4 orientations.
-    """
-    q = _quantize_band(img, n_levels)
-    H, W = q.shape
-    features = {}
+def _compute_glcm_channel(img: np.ndarray, prefix: str) -> Dict[str, float]:
+    """Compute 8 orientation-averaged GLCM features ordered identically to xgb_metadata_v3.json."""
+    q = _quantize_band(img)
+    h, w = q.shape
+    per_distance = {}
 
-    i_indices, j_indices = np.indices((n_levels, n_levels))
-    diff_sq = (i_indices - j_indices) ** 2
-    homo_denom = 1.0 + diff_sq
-
-    for d in distances:
+    for dist, directions in GLCM_OFFSET_SETS:
         contrasts, homos, energies, correlations = [], [], [], []
-        for dr, dc in GLCM_DIRECTIONS:
-            r_dr, c_dc = dr * d, dc * d
-            r1_start = max(0, -r_dr)
-            r1_end = H - max(0, r_dr)
-            c1_start = max(0, -c_dc)
-            c1_end = W - max(0, c_dc)
+        for dr, dc in directions:
+            r1s, r1e = max(0, -dr), h - max(0, dr)
+            c1s, c1e = max(0, -dc), w - max(0, dc)
+            p1 = q[r1s:r1e, c1s:c1e].ravel()
+            p2 = q[r1s + dr : r1e + dr, c1s + dc : c1e + dc].ravel()
 
-            p1 = q[r1_start:r1_end, c1_start:c1_end].ravel()
-            p2 = q[r1_start + r_dr:r1_end + r_dr, c1_start + c_dc:c1_end + c_dc].ravel()
-
-            pairs = p1 * n_levels + p2
-            counts = np.bincount(pairs, minlength=n_levels * n_levels).astype(np.float64)
-            mat = counts.reshape(n_levels, n_levels)
-            mat = mat + mat.T  # Symmetrize GLCM
+            mat = (
+                np.bincount(p1 * N_LEVELS + p2, minlength=N_LEVELS * N_LEVELS)
+                .astype(np.float64)
+                .reshape(N_LEVELS, N_LEVELS)
+            )
+            mat = mat + mat.T
             total = mat.sum()
             p = mat / total if total > 0 else np.zeros_like(mat)
 
-            contrasts.append(float(np.sum(diff_sq * p)))
-            homos.append(float(np.sum(p / homo_denom)))
-            energies.append(float(np.sum(p ** 2)))
+            contrasts.append(float(np.sum(DIFF_SQ * p)))
+            homos.append(float(np.sum(p / HOMO_DENOM)))
+            energies.append(float(np.sqrt(np.sum(p ** 2))))
 
-            mu_i = float(np.sum(i_indices * p))
-            mu_j = float(np.sum(j_indices * p))
-            sigma_i = float(np.sqrt(np.sum((i_indices - mu_i) ** 2 * p)))
-            sigma_j = float(np.sqrt(np.sum((j_indices - mu_j) ** 2 * p)))
+            mu_i = float(np.sum(I_INDICES * p))
+            mu_j = float(np.sum(J_INDICES * p))
+            sigma_i = float(np.sqrt(np.sum((I_INDICES - mu_i) ** 2 * p)))
+            sigma_j = float(np.sqrt(np.sum((J_INDICES - mu_j) ** 2 * p)))
             if sigma_i * sigma_j > 1e-9:
-                corr = float(np.sum((i_indices - mu_i) * (j_indices - mu_j) * p) / (sigma_i * sigma_j))
+                corr = float(np.sum((I_INDICES - mu_i) * (J_INDICES - mu_j) * p) / (sigma_i * sigma_j))
             else:
                 corr = 0.0
             correlations.append(corr)
 
-        features[f"{prefix}_glcm_contrast_d{d}"] = float(np.mean(contrasts))
-        features[f"{prefix}_glcm_homogeneity_d{d}"] = float(np.mean(homos))
-        features[f"{prefix}_glcm_energy_d{d}"] = float(np.mean(energies))
-        features[f"{prefix}_glcm_correlation_d{d}"] = float(np.mean(correlations))
+        per_distance[dist] = {
+            "contrast": float(np.mean(contrasts)),
+            "homogeneity": float(np.mean(homos)),
+            "energy": float(np.mean(energies)),
+            "correlation": float(np.mean(correlations)),
+        }
 
-    return features
+    ordered: Dict[str, float] = {}
+    for metric in ("contrast", "homogeneity", "energy", "correlation"):
+        for dist, _ in GLCM_OFFSET_SETS:
+            ordered[f"glcm_{prefix}_{metric}_d{dist}"] = per_distance[dist][metric]
+    return ordered
 
 
 def _compute_stats_channel(img: np.ndarray, prefix: str) -> Dict[str, float]:
-    """
-    Compute first-order statistical and clutter metrics for a SAR channel.
-    Ships exhibit high positive skewness (specular point targets) and high center concentration.
-    """
+    """Compute 8 first-order statistical and clutter contrast metrics for a filtered channel."""
     flat = img.ravel().astype(np.float64)
     mean_val = float(np.mean(flat))
     std_val = float(np.std(flat))
     max_val = float(np.max(flat))
     min_val = float(np.min(flat))
 
-    # Higher order moments
     if std_val > 1e-6:
-        normalized = (flat - mean_val) / std_val
-        skewness = float(np.mean(normalized ** 3))
-        kurtosis = float(np.mean(normalized ** 4) - 3.0)
+        z = (flat - mean_val) / std_val
+        skewness = float(np.mean(z ** 3))
+        kurtosis = float(np.mean(z ** 4) - 3.0)
     else:
         skewness = 0.0
         kurtosis = 0.0
 
-    # Peak-to-mean clutter ratio (CFAR signal-to-clutter ratio)
-    peak_to_mean = float(max_val / (abs(mean_val) + 1e-6))
-
-    # Center-to-total energy fraction (15x15 central crop)
-    H, W = img.shape
-    cr_r = slice(H // 2 - 7, H // 2 + 8)
-    cr_c = slice(W // 2 - 7, W // 2 + 8)
-    center_crop = img[cr_r, cr_c].ravel().astype(np.float64)
-    center_energy = float(np.sum(center_crop ** 2))
-    total_energy = float(np.sum(flat ** 2)) + 1e-6
-    center_ratio = float(center_energy / total_energy)
+    peak_to_mean = float(max_val - mean_val)
+    center_delta = float(np.mean(img[CENTER_25_SLICE]) - np.mean(img[CLUTTER_MASK]))
 
     return {
         f"{prefix}_mean": mean_val,
         f"{prefix}_std": std_val,
         f"{prefix}_max": max_val,
         f"{prefix}_min": min_val,
-        f"{prefix}_skewness": skewness,
-        f"{prefix}_kurtosis": kurtosis,
+        f"{prefix}_skew": skewness,
+        f"{prefix}_kurt": kurtosis,
         f"{prefix}_peak_to_mean": peak_to_mean,
-        f"{prefix}_center_energy_ratio": center_ratio,
+        f"{prefix}_center_delta": center_delta,
+    }
+
+
+def _compute_raw_morphology_and_radiometry(hh_raw: np.ndarray, hv_raw: np.ndarray) -> Dict[str, float]:
+    """Compute 10 angle-free raw dB morphology, contrast, linear power, and 7x7 Lee loss features."""
+    hh_clutter = hh_raw[CLUTTER_MASK]
+    hv_clutter = hv_raw[CLUTTER_MASK]
+    threshold_db = float(np.mean(hh_clutter) + 3.0 * np.std(hh_clutter))
+    labeled, _ = nd_label(hh_raw > threshold_db, structure=CONNECTIVITY_8)
+    center_ids = np.unique(labeled[CENTER_25_MASK])
+    center_ids = center_ids[center_ids > 0]
+
+    if center_ids.size == 0:
+        area, eccentricity, axis_ratio, solidity = 0.0, 0.0, 1.0, 0.0
+    else:
+        best_cid = max(center_ids, key=lambda cid: int(np.sum(labeled == cid)))
+        rr, cc = np.where(labeled == best_cid)
+        n_px = len(rr)
+        area = float(n_px)
+        if n_px == 1:
+            eccentricity, axis_ratio, solidity = 0.0, 1.0, 1.0
+        else:
+            r_mean = float(np.mean(rr))
+            c_mean = float(np.mean(cc))
+            mu_rr = float(np.mean((rr - r_mean) ** 2)) + 1.0 / 12.0
+            mu_cc = float(np.mean((cc - c_mean) ** 2)) + 1.0 / 12.0
+            mu_rc = float(np.mean((rr - r_mean) * (cc - c_mean)))
+            common = math.sqrt(4.0 * mu_rc * mu_rc + (mu_rr - mu_cc) ** 2)
+            lam_major = max(0.5 * (mu_rr + mu_cc + common), 1e-9)
+            lam_minor = max(0.5 * (mu_rr + mu_cc - common), 1e-9)
+            eccentricity = math.sqrt(max(0.0, 1.0 - lam_minor / lam_major))
+            axis_ratio = min(math.sqrt(lam_major / lam_minor), 50.0)
+
+            corners = np.vstack([
+                np.column_stack([rr - 0.5, cc - 0.5]),
+                np.column_stack([rr - 0.5, cc + 0.5]),
+                np.column_stack([rr + 0.5, cc - 0.5]),
+                np.column_stack([rr + 0.5, cc + 0.5]),
+            ])
+            hull_area = float(ConvexHull(corners).volume)
+            solidity = min(1.0, area / max(hull_area, area))
+
+    hh_peak = float(np.max(hh_raw))
+    hv_peak = float(np.max(hv_raw))
+    p_hh = np.power(10.0, np.clip(hh_raw, -60.0, 60.0) / 10.0, dtype=np.float64)
+    p_hh_clutter = float(np.mean(p_hh[CLUTTER_MASK])) + 1e-9
+    raw_tcr_db = float(10.0 * np.log10(max(1e-6, float(np.max(p_hh)) / p_hh_clutter)))
+    center_log_lin_power = float(np.log10(1.0 + float(np.sum(p_hh[CENTER_15_SLICE]))))
+    lee7_hh = lee_filter_v2(hh_raw)
+
+    return {
+        "morph_area": area,
+        "morph_eccentricity": eccentricity,
+        "morph_axis_ratio": axis_ratio,
+        "morph_solidity": solidity,
+        "raw_pbr_hh": hh_peak - float(np.mean(hh_clutter)),
+        "raw_pbr_hv": hv_peak - float(np.mean(hv_clutter)),
+        "raw_tcr_db": raw_tcr_db,
+        "center_log_lin_power": center_log_lin_power,
+        "lee7_atten_hh_db": hh_peak - float(np.max(lee7_hh)),
+        "raw_pol_peak_diff": hh_peak - hv_peak,
     }
 
 
 def extract_features_dict(
     band_1: List[float],
     band_2: List[float],
-    inc_angle: float
+    inc_angle: Optional[float] = None,
 ) -> Dict[str, float]:
     """
-    Extract all 49 classical features as a named dictionary.
-    Reuses the canonical apply_lee_filter from sar_preprocessing.py.
+    Extract all 58 strictly angle-free features as an ordered dictionary.
+    `inc_angle` is accepted only for backward signature compatibility and is ignored.
     """
-    b1_raw = np.array(band_1, dtype=np.float32).reshape(75, 75)
-    b2_raw = np.array(band_2, dtype=np.float32).reshape(75, 75)
+    _ = inc_angle
+    b1_raw = np.asarray(band_1, dtype=np.float32).reshape(CHIP_SIZE, CHIP_SIZE)
+    b2_raw = np.asarray(band_2, dtype=np.float32).reshape(CHIP_SIZE, CHIP_SIZE)
 
     f_b1 = lee_filter(b1_raw)
     f_b2 = lee_filter(b2_raw)
     f_diff = f_b1 - f_b2
 
     features: Dict[str, float] = {}
-
-    # 1. HH features
     features.update(_compute_glcm_channel(f_b1, "hh"))
     features.update(_compute_stats_channel(f_b1, "hh"))
-
-    # 2. HV features
     features.update(_compute_glcm_channel(f_b2, "hv"))
     features.update(_compute_stats_channel(f_b2, "hv"))
-
-    # 3. Difference (HH - HV) features
     features.update(_compute_glcm_channel(f_diff, "diff"))
     features.update(_compute_stats_channel(f_diff, "diff"))
-
-    # 4. Incidence angle
-    features["inc_angle"] = float(inc_angle)
+    features.update(_compute_raw_morphology_and_radiometry(b1_raw, b2_raw))
 
     return features
 
 
 def get_feature_names() -> List[str]:
-    """Return ordered list of the 49 feature names."""
-    dummy = [0.0] * 5625
-    sample_dict = extract_features_dict(dummy, dummy, 40.0)
-    return list(sample_dict.keys())
+    """Return ordered list of all 58 angle-free feature names."""
+    dummy = [0.0] * (CHIP_SIZE * CHIP_SIZE)
+    return list(extract_features_dict(dummy, dummy).keys())
 
 
 def extract_features_vector(
     band_1: List[float],
     band_2: List[float],
-    inc_angle: float
+    inc_angle: Optional[float] = None,
 ) -> np.ndarray:
-    """
-    Extract all 49 features as a flattened 1D NumPy array of shape (49,) dtype float32.
-    """
+    """Extract all 58 features as a flattened float32 array of shape (58,)."""
     feats = extract_features_dict(band_1, band_2, inc_angle)
     return np.array(list(feats.values()), dtype=np.float32)

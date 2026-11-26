@@ -32,6 +32,7 @@ from routers import samples as samples_router
 from routers import scene as scene_router
 from gradcam import GradCamService
 from inference_v2 import SARClassifierV2
+from inference_v3 import SARClassifierV3
 from limiter import limiter
 from schemas import HealthResponse
 
@@ -62,12 +63,24 @@ def _prewarm_v2():
         logger.error("[v2] loading failed: %s", e, exc_info=True)
 
 
+def _prewarm_v3():
+    """Load the v3 hybrid ensemble in the background when v3 artifacts are available."""
+    try:
+        SARClassifierV3.load()
+        logger.info("[v3] ensemble loaded")
+    except FileNotFoundError:
+        logger.info("v3 ensemble disabled: model files not found")
+    except Exception as e:
+        logger.error("[v3] loading failed: %s", e, exc_info=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Kick off model pre-warming in background threads on startup
     loop = asyncio.get_event_loop()
     loop.run_in_executor(None, _prewarm_gradcam)
     loop.run_in_executor(None, _prewarm_v2)
+    loop.run_in_executor(None, _prewarm_v3)
     yield
 
 

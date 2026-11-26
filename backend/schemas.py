@@ -41,7 +41,7 @@ class RadarQualityTelemetry(BaseModel):
 
 
 class ModelVoteOutput(BaseModel):
-    """One model's contribution inside a v2 ensemble prediction."""
+    """One model's contribution inside a v2 or v3 ensemble prediction."""
     probability_iceberg: float = Field(..., description="Calibrated probability of iceberg from this model, in [0,1].")
     raw_tta_probability: float = Field(..., description="Probability averaged over the 8 orientation views, before temperature scaling.")
     orientation_spread: float = Field(..., description="Std. dev. of the 8 orientation-view probabilities (experimental; not validated as an uncertainty signal).")
@@ -54,10 +54,22 @@ class PredictionOutput(BaseModel):
     predicted_class: str = Field(..., description="'ship' or 'iceberg' based on a 0.5 threshold.")
     confidence: float = Field(..., description="Probability of the predicted class (always >= 0.5).")
     telemetry: Optional[RadarQualityTelemetry] = Field(default=None, description="Radar signal-to-clutter ratio (SNR) and image quality metrics.")
-    model_version: str = Field(default="v1", description="'v1' (ResNet50 + angle) or 'v2' (EfficientNetV2-S + small CNN, angle-free).")
-    needs_review: Optional[bool] = Field(default=None, description="v2: True when confidence is below the review threshold and a person should check the chip.")
-    review_threshold: Optional[float] = Field(default=None, description="v2: the confidence threshold used for needs_review.")
-    models: Optional[Dict[str, ModelVoteOutput]] = Field(default=None, description="v2: per-model votes.")
+    model_version: str = Field(
+        default="v1",
+        description="'v1' (ResNet50 + angle), 'v2' (EfficientNetV2-S + small CNN), or 'v3' (6-model angle-free hybrid stack).",
+    )
+    needs_review: Optional[bool] = Field(
+        default=None,
+        description="v2/v3: True when confidence is below the review threshold and a person should check the chip.",
+    )
+    review_threshold: Optional[float] = Field(
+        default=None,
+        description="v2/v3: the confidence threshold used for needs_review.",
+    )
+    models: Optional[Dict[str, ModelVoteOutput]] = Field(
+        default=None,
+        description="v2/v3: per-model votes.",
+    )
 
 
 class BatchChipInput(BaseModel):
