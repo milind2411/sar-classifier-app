@@ -34,9 +34,19 @@ desktop.ini
 
 # Local-only model checkpoints & working files
 *.keras
+backend/models/sar_convnext_tiny_v3.onnx
+audit_v2_errors.csv
+.hallmark/
 .continue-here.md
 .agents/
 .planning/
 /*.png
 *.bak
 *BACKUP*
+
+# Competition data & local sample chips
+local_data/
+*.npz
+**/sample_chips/
+**/sample_chips_json/
+backend/tests/*.png

@@ -75,7 +75,7 @@ REPO_DIR="../sar-classifier-app"
 # Copy backend application source
 cp -r "$REPO_DIR/backend/routers" .
 cp -r "$REPO_DIR/backend/preprocessing" .
-cp -r "$REPO_DIR/backend/data" .
+mkdir -p data
 cp "$REPO_DIR/backend/main.py" .
 cp "$REPO_DIR/backend/inference.py" .
 cp "$REPO_DIR/backend/gradcam.py" .
@@ -109,7 +109,7 @@ $REPO_DIR = "..\sar-classifier-app"
 
 Copy-Item -Recurse "$REPO_DIR\backend\routers" .
 Copy-Item -Recurse "$REPO_DIR\backend\preprocessing" .
-Copy-Item -Recurse "$REPO_DIR\backend\data" .
+New-Item -ItemType Directory -Force -Path data
 Copy-Item "$REPO_DIR\backend\main.py" .
 Copy-Item "$REPO_DIR\backend\inference.py" .
 Copy-Item "$REPO_DIR\backend\gradcam.py" .
