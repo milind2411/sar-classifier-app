@@ -3,37 +3,98 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#070c18" />
-    <meta name="description" content="SAR Vessel/Iceberg Classifier — Deep learning classification of Sentinel-1 SAR chips as ship or iceberg using a dual-branch ResNet50 fusion model." />
-    <title>SAR Classifier — Ship vs Iceberg</title>
+    <meta name="theme-color" content="#24272e" />
+    <meta name="description" content="Sentinel-1 dual-polarization SAR ship and iceberg classifier supporting ResNet50 fusion (v1) and an image-only ensemble with human review thresholding (v2)." />
+    <title>SAR Vision: Ship vs. Iceberg Classifier</title>
 
     <!-- Favicon & Touch Icon -->
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 
     <!-- Open Graph & Twitter Meta Tags (Canonical image/url deferred to deployment) -->
-    <meta property="og:title" content="SAR Classifier — Ship vs Iceberg" />
-    <meta property="og:description" content="Deep learning classification of Sentinel-1 SAR chips as ship or iceberg using a dual-branch ResNet50 fusion model." />
+    <meta property="og:title" content="SAR Vision: Ship vs. Iceberg Classifier" />
+    <meta property="og:description" content="Sentinel-1 dual-polarization SAR ship and iceberg classifier supporting ResNet50 fusion (v1) and an image-only ensemble with selective human review (v2)." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="SAR Classifier — Ship vs Iceberg" />
-    <meta name="twitter:description" content="Deep learning classification of Sentinel-1 SAR chips as ship or iceberg using a dual-branch ResNet50 fusion model." />
+    <meta name="twitter:title" content="SAR Vision: Ship vs. Iceberg Classifier" />
+    <meta name="twitter:description" content="Sentinel-1 dual-polarization SAR ship and iceberg classifier supporting ResNet50 fusion (v1) and an image-only ensemble with selective human review (v2)." />
+
+    <style>
+      /* Hallmark · shape: Feature Stack · genre: modern-minimal · theme: Console · redesign: full · v2.0.0 */
+      :root {
+        --splash-paper: oklch(17% 0.008 250);
+        --splash-ink: oklch(95% 0.005 250);
+        --splash-muted: oklch(71% 0.01 250);
+        --splash-rule: oklch(31% 0.01 250);
+        --splash-accent: oklch(82% 0.15 80);
+        --splash-font: "Space Grotesk", system-ui, -apple-system, sans-serif;
+      }
+      html, body {
+        margin: 0;
+        overflow-x: clip;
+        background-color: var(--splash-paper);
+        color: var(--splash-ink);
+        font-family: var(--splash-font);
+      }
+      #initial-loader {
+        min-height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        background-color: var(--splash-paper);
+        color: var(--splash-ink);
+      }
+      .sar-loader-mark {
+        position: relative;
+        width: 40px;
+        height: 40px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border: 1px solid var(--splash-rule);
+        border-radius: 6px;
+      }
+      .sar-loader-ring {
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        border: 2px solid var(--splash-rule);
+        border-top-color: var(--splash-accent);
+        animation: sar-spin 1.1s linear infinite;
+      }
+      .sar-loader-name {
+        font-size: 16px;
+        font-weight: 500;
+        letter-spacing: -0.02em;
+        color: var(--splash-ink);
+      }
+      .sar-loader-status {
+        font-size: 14px;
+        color: var(--splash-muted);
+      }
+      @keyframes sar-spin {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .sar-loader-ring {
+          animation: none;
+        }
+      }
+    </style>
   </head>
-  <body class="bg-midnight text-white font-sans antialiased">
+  <body>
     <div id="root">
-      <div id="initial-loader" style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background-color:#070c18;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;">
-        <div style="position:relative;width:44px;height:44px;display:flex;align-items:center;justify-content:center;margin-bottom:14px;">
-          <div style="position:absolute;inset:0;border-radius:50%;border:2px dashed rgba(56,189,248,0.5);animation:sar-spin 3s linear infinite;"></div>
-          <div style="width:10px;height:10px;border-radius:50%;background:#38bdf8;box-shadow:0 0 10px #38bdf8;"></div>
+      <div id="initial-loader" role="status" aria-live="polite">
+        <div class="sar-loader-mark" aria-hidden="true">
+          <div class="sar-loader-ring"></div>
         </div>
-        <div style="font-size:13px;font-weight:600;letter-spacing:0.06em;color:#e2e8f0;">SAR-VISION</div>
-        <div style="font-size:11px;color:#94a3b8;margin-top:4px;letter-spacing:0.04em;">Initializing workstation…</div>
+        <div class="sar-loader-name">SAR Vision</div>
+        <div class="sar-loader-status">Initializing workstation…</div>
       </div>
-      <style>
-        @keyframes sar-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-      </style>
     </div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>
-

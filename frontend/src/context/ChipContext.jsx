@@ -1,16 +1,10 @@
 import { createContext, useContext, useState, useCallback, useEffect } from 'react';
 import { useReducedMotion } from 'framer-motion';
 import { predict, angleSweep, gradcam, compare, checkHealth, loadSampleChip } from '../api';
+import { SAMPLE_DATASETS } from '../data/sampleDatasets';
 
-// ── Built-in sample chips (ground-truth Kaggle samples) ──
-export const SAMPLES = [
-  { id: 'ship_1', label: 'Ship #1', class: 'ship' },
-  { id: 'ship_2', label: 'Ship #2', class: 'ship' },
-  { id: 'ship_3', label: 'Ship #3', class: 'ship' },
-  { id: 'iceberg_1', label: 'Iceberg #1', class: 'iceberg' },
-  { id: 'iceberg_2', label: 'Iceberg #2', class: 'iceberg' },
-  { id: 'iceberg_3', label: 'Iceberg #3', class: 'iceberg' },
-];
+export { SAMPLE_DATASETS };
+export const SAMPLES = SAMPLE_DATASETS;
 
 const ChipContext = createContext(null);
 
@@ -46,6 +40,7 @@ export function ChipProvider({ children }) {
   // ── State ──
   const [chip, setChip] = useState(null); // { band_1, band_2, inc_angle, label?, name }
   const [result, setResult] = useState(null); // PredictionOutput
+  const [selectedModel, setSelectedModel] = useState('v3'); // 'v1' | 'v2' | 'v3'
   const [modelMode, setModelMode] = useState('resnet'); // 'resnet' | 'xgboost' | 'compare'
   const [compareResult, setCompareResult] = useState(null); // ModelComparisonOutput
   const [sweepData, setSweepData] = useState([]); // AngleSweepPoint[]
@@ -54,6 +49,7 @@ export function ChipProvider({ children }) {
   const [loading, setLoading] = useState(false);
   const [gradcamLoading, setGradcamLoading] = useState(false);
   const [sweepLoading, setSweepLoading] = useState(false);
+  const [fullPipelineLoading, setFullPipelineLoading] = useState(false);
   const [error, setError] = useState(null);
   const [backendOnline, setBackendOnline] = useState(null);
 
@@ -82,22 +78,30 @@ export function ChipProvider({ children }) {
     setError(null);
   }, []);
 
-  // ── Load a built-in sample ──
+  // ── Load a curated benchmark target dataset ──
   const loadSample = useCallback(
     async (sampleId) => {
+      setLoading(true);
+      setError(null);
       try {
         const data = await loadSampleChip(sampleId);
-        loadChip({ ...data, name: `${sampleId}.json` });
+        loadChip({
+          ...data,
+          name: data.name || `${sampleId}.json`,
+        });
       } catch (err) {
-        setError(`Failed to load sample: ${err.message}. Run the export tool first.`);
+        setError(`Failed to load target sample: ${err.message}`);
+      } finally {
+        setLoading(false);
       }
     },
     [loadChip],
   );
 
   // ── Classify ──
-  const handleClassify = useCallback(async () => {
+  const handleClassify = useCallback(async (modelOverride) => {
     if (!chip) return;
+    const activeModel = modelOverride || selectedModel;
     setLoading(true);
     setError(null);
     try {
@@ -109,6 +113,10 @@ export function ChipProvider({ children }) {
           predicted_class: compRes.resnet.predicted_class,
           confidence: compRes.resnet.confidence,
           telemetry: compRes.telemetry,
+          model_version: 'v1',
+          needs_review: null,
+          review_threshold: null,
+          models: null,
         });
       } else if (modelMode === 'xgboost') {
         const compRes = await compare(chip.band_1, chip.band_2, chip.inc_angle);
@@ -118,9 +126,13 @@ export function ChipProvider({ children }) {
           predicted_class: compRes.xgboost.predicted_class,
           confidence: compRes.xgboost.confidence,
           telemetry: compRes.telemetry,
+          model_version: 'xgboost',
+          needs_review: null,
+          review_threshold: null,
+          models: null,
         });
       } else {
-        const res = await predict(chip.band_1, chip.band_2, chip.inc_angle);
+        const res = await predict(chip.band_1, chip.band_2, chip.inc_angle, activeModel);
         setResult(res);
         setCompareResult(null);
       }
@@ -129,7 +141,7 @@ export function ChipProvider({ children }) {
     } finally {
       setLoading(false);
     }
-  }, [chip, modelMode]);
+  }, [chip, modelMode, selectedModel]);
 
   // ── Run Dual-Model Comparison directly ──
   const handleRunComparison = useCallback(async () => {
@@ -181,6 +193,41 @@ export function ChipProvider({ children }) {
       setSweepLoading(false);
     }
   }, [chip]);
+
+  // ── Unified Comprehensive Full Analysis Pipeline ──
+  const handleExecuteFullPipeline = useCallback(async () => {
+    if (!chip) return;
+    setFullPipelineLoading(true);
+    setLoading(true);
+    setSweepLoading(true);
+    setGradcamLoading(true);
+    setError(null);
+    try {
+      const compPromise = compare(chip.band_1, chip.band_2, chip.inc_angle);
+      const sweepPromise = angleSweep(chip.band_1, chip.band_2);
+      const gradcamPromise = gradcam(chip.band_1, chip.band_2, chip.inc_angle);
+      const predictPromise = predict(chip.band_1, chip.band_2, chip.inc_angle, selectedModel);
+
+      const [compRes, sweepRes, gradcamRes, predRes] = await Promise.all([
+        compPromise,
+        sweepPromise,
+        gradcamPromise,
+        predictPromise,
+      ]);
+
+      setCompareResult(compRes);
+      setResult(predRes);
+      setSweepData(sweepRes.points);
+      setGradcamData(gradcamRes);
+    } catch (err) {
+      setError(`Full pipeline execution failed: ${err.message}`);
+    } finally {
+      setFullPipelineLoading(false);
+      setLoading(false);
+      setSweepLoading(false);
+      setGradcamLoading(false);
+    }
+  }, [chip, selectedModel]);
 
   // ── Export Classification Report ──
   const handleExportReport = useCallback(() => {
@@ -273,17 +320,24 @@ Sentinel-1 Synthetic Aperture Radar Automated Target Recognition
 Report Generated : ${timestamp}
 Target Asset ID  : ${chip.name || 'Custom Chip'}
 Sensor Platform  : Sentinel-1 C-Band SAR (Dual Polarization: HH + HV)
-Processing Model : Dual-Branch ResNet50 Fusion Model
+Processing Model : ${(() => { const mv = result?.model_version || selectedModel; if (mv === 'v3') return 'Angle-Free Hybrid Ensemble (v3: 6 Models + Logistic Stacking)'; if (mv === 'v2') return 'Image-Only Ensemble Model (v2: EfficientNetV2-S + Small CNN)'; return 'Dual-Branch ResNet50 Fusion Model (v1)'; })()}
 Serving Pipeline : High-Speed Automated CPU Execution
 --------------------------------------------------------------------------------
 1. TARGET CLASSIFICATION SUMMARY
 --------------------------------------------------------------------------------
 * Predicted Class   : ${isIceberg ? 'Iceberg' : 'Ship'}
+* Model Version     : ${result?.model_version || selectedModel || 'v3'}
+* Human Review State: ${result?.needs_review ? `NEEDS HUMAN REVIEW (Confidence ${confidencePct}% below threshold ${result.review_threshold ?? 0.84})` : result?.needs_review === false ? `Accepted (Confidence >= ${result.review_threshold ?? 0.84})` : 'N/A (v1)'}
 * Model Confidence  : ${confidencePct}%
 * P(Iceberg) Scalar : ${probIcebergPct}%
 * Ground Truth Label: ${trueLabelStr}
 * Label Agreement   : ${matchStatus}
-* Satellite Angle   : ${chip.inc_angle?.toFixed(1) ?? 'N/A'}° (incidence angle relative to surface normal)
+* Satellite Angle   : ${chip.inc_angle?.toFixed(1) ?? 'N/A'}° (${(result?.model_version || selectedModel) === 'v1' ? 'Incidence angle relative to surface normal' : `Ignored by ${result?.model_version || selectedModel} model`})${result?.models ? `
+
+--------------------------------------------------------------------------------
+1B. ENSEMBLE MODEL VOTES (${result?.model_version || selectedModel})
+--------------------------------------------------------------------------------
+${Object.entries(result.models).map(([name, m]) => `* ${name.padEnd(18)}: P(Iceberg) = ${(m?.probability_iceberg * 100).toFixed(1)}% (Raw TTA: ${(m?.raw_tta_probability * 100).toFixed(1)}%, Spread: ${m?.orientation_spread?.toFixed(3) ?? 'N/A'})`).join('\n')}` : ''}
 
 --------------------------------------------------------------------------------
 2. INCIDENCE ANGLE SENSITIVITY SWEEP
@@ -331,8 +385,11 @@ END OF REPORT — SAR-VISION ATR ANALYSIS
     setChip,
     loadChip,
     loadSample,
+    sampleDatasets: SAMPLE_DATASETS,
     result,
     setResult,
+    selectedModel,
+    setSelectedModel,
     modelMode,
     setModelMode,
     compareResult,
@@ -345,6 +402,7 @@ END OF REPORT — SAR-VISION ATR ANALYSIS
     setLoading,
     gradcamLoading,
     sweepLoading,
+    fullPipelineLoading,
     error,
     setError,
     backendOnline,
@@ -352,6 +410,7 @@ END OF REPORT — SAR-VISION ATR ANALYSIS
     handleRunComparison,
     handleGradcam,
     handleAngleSweep,
+    handleExecuteFullPipeline,
     handleExportReport,
     containerVariants,
     itemVariants,

@@ -1,236 +1,422 @@
-import { useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { motion, useInView } from 'framer-motion';
 import useDocumentTitle from '../hooks/useDocumentTitle';
+import { loadSampleChip } from '../api';
+import { bandsToFalseColor } from '../colormap';
+import { SAMPLE_DATASETS } from '../data/sampleDatasets';
 
-/**
- * RevealSection helper for scroll-triggered entry animations
- */
-function RevealSection({ children, className = '', delay = 0, id }) {
-  const ref = useRef(null);
-  const isInView = useInView(ref, { once: true, margin: '-60px 0px' });
+const HERO_SPECIMENS = ['ship_1', 'iceberg_2', 'iceberg_1'];
+
+function HeroChipSpecimen() {
+  const [selectedId, setSelectedId] = useState('ship_1');
+  const [modelMode, setModelMode] = useState('v3');
+  const [chipData, setChipData] = useState(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const canvasRef = useRef(null);
+
+  const meta =
+    SAMPLE_DATASETS.find((d) => d.id === selectedId) || SAMPLE_DATASETS[0];
+
+  useEffect(() => {
+    let mounted = true;
+    setLoadFailed(false);
+    loadSampleChip(selectedId)
+      .then((data) => {
+        if (mounted) setChipData(data);
+      })
+      .catch(() => {
+        if (mounted) {
+          setChipData(null);
+          setLoadFailed(true);
+        }
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [selectedId]);
+
+  useEffect(() => {
+    if (!canvasRef.current || !chipData?.band_1 || !chipData?.band_2) return;
+    try {
+      const imgData = bandsToFalseColor(chipData.band_1, chipData.band_2);
+      const offscreen = document.createElement('canvas');
+      offscreen.width = 75;
+      offscreen.height = 75;
+      offscreen.getContext('2d').putImageData(imgData, 0, 0);
+
+      const ctx = canvasRef.current.getContext('2d');
+      ctx.imageSmoothingEnabled = false;
+      ctx.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
+      ctx.drawImage(
+        offscreen,
+        0,
+        0,
+        canvasRef.current.width,
+        canvasRef.current.height,
+      );
+    } catch {
+      // Leave clean canvas frame on decode failure
+    }
+  }, [chipData]);
+
+  const isIceberg = meta.target_type === 'iceberg';
 
   return (
-    <motion.section
-      ref={ref}
-      id={id}
-      initial={{ opacity: 0, y: 24 }}
-      animate={isInView ? { opacity: 1, y: 0 } : { opacity: 0, y: 24 }}
-      transition={{ duration: 0.5, delay, ease: [0.22, 1, 0.36, 1] }}
-      className={`scroll-mt-24 ${className}`}
-    >
-      {children}
-    </motion.section>
+    <div className="console-panels">
+      {/* Top Specimen Control Bar */}
+      <div className="px-5 py-3 flex items-center justify-between gap-3 flex-wrap">
+        <div className="flex items-center gap-1.5" role="group" aria-label="Select radar specimen">
+          {HERO_SPECIMENS.map((id) => {
+            const item = SAMPLE_DATASETS.find((d) => d.id === id);
+            if (!item) return null;
+            const active = selectedId === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setSelectedId(id)}
+                className={`px-3 py-1.5 rounded-pill text-sm font-medium border transition-colors duration-micro cursor-pointer ${active
+                  ? 'bg-cool-soft text-cool border-rule-2'
+                  : 'bg-paper text-muted border-rule hover:text-ink'
+                  }`}
+              >
+                {item.target_type === 'ship'
+                  ? 'Vessel'
+                  : item.id === 'iceberg_1'
+                    ? 'Marginal ice'
+                    : 'Tabular ice'}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center gap-1.5" role="group" aria-label="Preview model mode">
+          {['v1', 'v2', 'v3'].map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              onClick={() => setModelMode(mode)}
+              className={`px-2.5 py-1 rounded-pill text-sm font-medium border transition-colors duration-micro cursor-pointer ${
+                modelMode === mode
+                  ? mode === 'v1'
+                    ? 'bg-paper text-cool border-rule-2'
+                    : 'bg-accent-soft text-accent border-rule-2'
+                  : 'bg-paper-3 text-muted border-rule hover:text-ink'
+              }`}
+            >
+              {mode === 'v1' ? 'ResNet50 (v1)' : `Ensemble (${mode})`}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Center Observation Plate: Real 75x75 Canvas + Measured Telemetry */}
+      <div className="p-5 grid grid-cols-1 sm:grid-cols-12 gap-5 items-center">
+        <div className="sm:col-span-5 flex flex-col items-center gap-2">
+          <div className="w-full max-w-[220px] aspect-square rounded-pill border border-rule bg-paper-3 overflow-hidden relative flex items-center justify-center">
+            {chipData ? (
+              <canvas
+                ref={canvasRef}
+                width={220}
+                height={220}
+                role="img"
+                aria-label={`False-color SAR specimen for ${meta.title}`}
+                className="w-full h-full block"
+                style={{ imageRendering: 'pixelated' }}
+              />
+            ) : (
+              <span className="text-sm text-muted px-4 text-center">
+                {loadFailed
+                  ? 'Connect backend or upload a chip in Workspace'
+                  : 'Loading chip channels'}
+              </span>
+            )}
+          </div>
+          <span className="text-xs text-muted">
+            False-color HH, HV, difference composite
+          </span>
+        </div>
+
+        <div className="sm:col-span-7 space-y-4">
+          <div className="flex items-baseline justify-between gap-2 border-b border-rule pb-3">
+            <div>
+              <h3 className="text-lg font-medium text-ink">{meta.title}</h3>
+              <p className="text-sm text-muted">{meta.scenario}</p>
+            </div>
+            <span
+              className={`badge ${isIceberg ? 'badge-iceberg' : 'badge-ship'}`}
+            >
+              {isIceberg ? 'Iceberg' : 'Vessel'}
+            </span>
+          </div>
+
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
+            <div>
+              <dt className="text-muted">Radar grid</dt>
+              <dd className="num text-ink mt-0.5">75 × 75 px</dd>
+            </div>
+            <div>
+              <dt className="text-muted">Contrast (TCR)</dt>
+              <dd className="num text-cool mt-0.5">+{meta.tcr_db.toFixed(1)} dB</dd>
+            </div>
+            <div>
+              <dt className="text-muted">Incidence angle</dt>
+              <dd className="num text-ink mt-0.5">
+                {modelMode !== 'v1' ? (
+                  <span className="text-muted">{meta.inc_angle.toFixed(1)}° (ignored)</span>
+                ) : (
+                  `${meta.inc_angle.toFixed(1)}°`
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted">Review rule</dt>
+              <dd className="num text-accent mt-0.5">
+                {modelMode === 'v3' ? 'Threshold 0.84' : modelMode === 'v2' ? 'Threshold 0.825' : 'Direct 0.50'}
+              </dd>
+            </div>
+          </dl>
+
+          <p className="text-sm text-ink-2 border-t border-rule pt-3">
+            {meta.description}
+          </p>
+        </div>
+      </div>
+
+      {/* Bottom Foot Strip */}
+      <div className="px-5 py-3 bg-paper-3 flex items-center justify-between gap-3 flex-wrap text-sm">
+        <span className="text-muted">
+          Upload any `.json` or `.npz` radar chip inside the workspace.
+        </span>
+        <Link to="/app" className="text-cool hover:text-ink font-medium transition-colors duration-micro">
+          Inspect in workspace
+        </Link>
+      </div>
+    </div>
   );
 }
 
 export default function LandingPage() {
-  useDocumentTitle('SAR Classifier — Ship vs Iceberg');
+  useDocumentTitle('SAR Vision: Ship vs. Iceberg Classifier');
+
+  const pipelineStages = [
+    {
+      title: 'Dual-polarization backscatter',
+      detail:
+        'Optical sensors cannot penetrate polar cloud decks or winter darkness. Spaceborne C-band radar at 5.405 GHz records co-polarized HH and cross-polarized HV matrices across a 75 × 75 pixel window alongside satellite look angle θ.',
+      spec: 'Sentinel-1 IW GRDH · 10 m/px',
+    },
+    {
+      title: 'Adaptive Lee speckle filter',
+      detail:
+        'Multiplicative ocean clutter is suppressed with a 5 × 5 spatial Lee filter weighted by global image variance, preserving metallic double-bounce hull edges and glacial ice facets.',
+      spec: '5 × 5 kernel · unclipped variance',
+    },
+    {
+      title: 'Multi-model ensemble & angle-free classification',
+      detail:
+        'Ensemble (v3) stacks ConvNeXt-Tiny, DenseNet-121, raw/Lee CNNs, and a 58-feature angle-free XGBoost via L2 logistic regression (0.84 review gate). Ensemble (v2) evaluates Lee-filtered imagery with 8-view TTA, while ResNet50 (v1) retains incidence angle θ.',
+      spec: 'Ensemble (v3) · Ensemble (v2) · ResNet50 (v1)',
+    },
+    {
+      title: 'Spatial attribution and sensitivity sweeps',
+      detail:
+        'Inspect 10 × 10 Grad-CAM activation maps targeting conv3_block4_3_conv on v1, measure Target-to-Clutter Ratio in dB, and test v1 classification stability across counterfactual incidence angles from 30° to 46°.',
+      spec: 'conv3_block4_3_conv · 30° to 46°',
+    },
+  ];
+
+  const architectureRows = [
+    {
+      model: 'Hybrid Ensemble (v3)',
+      inputs: '75 × 75 raw + 7x7 Lee (ignores θ)',
+      diagnostics: '6-model stack + angle-free XGBoost votes',
+      review: 'Human review below 0.84',
+      latency: '~1.5 s (CPU)',
+    },
+    {
+      model: 'Ensemble (v2)',
+      inputs: '75 × 75 image only (ignores θ)',
+      diagnostics: 'EffNetV2-S + Small CNN votes, TTA spread',
+      review: 'Human review below 0.825',
+      latency: '100 to 160 ms',
+    },
+    {
+      model: 'ResNet50 fusion (v1)',
+      inputs: '75 × 75 [HH, HV, HH−HV] + θ',
+      diagnostics: 'Grad-CAM, angle sweep, XGBoost compare',
+      review: 'Direct 0.50 cutoff',
+      latency: 'Under 50 ms',
+    },
+    {
+      model: 'GLCM + XGBoost (v3)',
+      inputs: '58 Haralick, clutter & raw morphology (no θ)',
+      diagnostics: 'Ranked feature importance bars',
+      review: 'Baseline & L1 stack input',
+      latency: 'Under 20 ms',
+    },
+  ];
 
   return (
-
-    <div className="space-y-16 py-4 md:py-10 max-w-6xl mx-auto px-2 sm:px-4">
-      {/* ──────────────── 1. HERO SECTION (UNTOUCHED) ──────────────── */}
-      <RevealSection className="flex flex-col md:flex-row items-center justify-between gap-10 md:gap-14 pt-4 pb-6">
-        <div className="flex-1 space-y-6 text-left">
-          {/* Subtitle / System Badge */}
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-accent/10 border border-accent/25 text-accent text-xs font-mono font-medium">
-            <span className="w-2 h-2 rounded-full bg-accent animate-pulse" />
-            <span>SAR Classifier · Sentinel-1 C-Band ATR</span>
-          </div>
-
-          {/* Headline focused on real problem */}
-          <h1 className="text-3xl sm:text-4xl md:text-5xl font-bold tracking-tight text-white leading-[1.15]">
-            Distinguishing Ships from Icebergs in All-Weather Satellite Radar
+    <div className="space-y-24 py-6 md:py-12">
+      {/* ── Section 1: Settled Hero ── */}
+      <section aria-labelledby="hero-heading" className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center py-4 md:py-8">
+        <div className="lg:col-span-5 space-y-6">
+          <h1 id="hero-heading" className="text-ink">
+            Ships or icebergs in satellite radar.
           </h1>
-
-          {/* Honest subheadline */}
-          <p className="text-slate-300 text-base sm:text-lg leading-relaxed max-w-2xl font-sans">
-            Optical sensors cannot penetrate heavy cloud decks or polar darkness. 
-            This automated target recognition system classifies dual-polarization Sentinel-1 Synthetic Aperture Radar (SAR) 
-            chips into vessels or ice hazards using a deep learning fusion network paired with an empirical texture baseline.
+          <p className="lead">
+            Sentinel-1 C-band classification combining spatial attribution with selective human review.
           </p>
-
-          {/* Single Primary CTA to dedicated Analysis Workspace */}
-          <div className="pt-2 flex flex-wrap items-center gap-4">
-            <Link
-              to="/app"
-              className="btn-primary inline-flex items-center gap-2.5 text-sm sm:text-base font-semibold shadow-glow px-6 py-3 cursor-pointer"
-            >
-              <span>Launch Analysis Workspace</span>
-              <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
-              </svg>
+          <div className="flex flex-wrap items-center gap-3 pt-2">
+            <Link to="/app" className="btn-primary">
+              Open workspace
             </Link>
-            <span className="text-xs font-mono text-slate-400">
-              Zero login required · 6 ground-truth samples ready
+            <Link to="/about" className="btn-quiet">
+              Read technical notes
+            </Link>
+          </div>
+          <p className="text-sm text-muted">
+            Accepts Sentinel-1 SAR chips in JSON or NumPy archive format with zero login required.
+          </p>
+        </div>
+
+        <div className="lg:col-span-7">
+          <HeroChipSpecimen />
+        </div>
+      </section>
+
+      {/* ── Section 2: Sticky Diptych (Feature Stack) ── */}
+      <section aria-labelledby="pipeline-heading" className="border-t border-rule pt-16 sticky-stack">
+        <div className="pane-sticky space-y-4">
+          <h2 id="pipeline-heading" className="text-ink">
+            From raw decibels to calibrated decisions.
+          </h2>
+          <p className="lead">
+            Every chip follows the same physics-preserving sequence before either model assigns a target probability.
+          </p>
+          <div className="pt-2">
+            <Link to="/about" className="text-cool hover:text-ink font-medium transition-colors duration-micro">
+              Inspect full pipeline documentation
+            </Link>
+          </div>
+        </div>
+
+        <ol className="pane-scroll list-none p-0 m-0">
+          {pipelineStages.map((stage, idx) => (
+            <li
+              key={stage.title}
+              className="console-panel p-6 md:p-8 space-y-3"
+            >
+              <div className="flex items-baseline justify-between gap-4 border-b border-rule pb-3">
+                <h3 className="text-ink">{stage.title}</h3>
+                <span className="num text-sm text-muted shrink-0">
+                  0{idx + 1}
+                </span>
+              </div>
+              <p className="text-ink-2 text-base leading-relaxed">
+                {stage.detail}
+              </p>
+              <div className="num text-sm text-cool pt-1">
+                {stage.spec}
+              </div>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      {/* ── Section 3: Console Architecture Comparison Table ── */}
+      <section aria-labelledby="models-heading" className="border-t border-rule pt-16 space-y-8">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-end">
+          <h2 id="models-heading" className="lg:col-span-7 text-ink">
+            Three model modes and an angle-free texture baseline.
+          </h2>
+          <p className="lg:col-span-5 text-ink-2 text-base">
+            Switch between ResNet50 (v1), Ensemble (v2), and the default angle-free Hybrid Ensemble (v3) inside single-chip, batch, or scene analysis.
+          </p>
+        </div>
+
+        <div className="overflow-x-auto border-t border-rule">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-rule text-sm text-muted">
+                <th scope="col" className="py-3.5 pr-6 font-medium">Model</th>
+                <th scope="col" className="py-3.5 px-4 font-medium">Inputs</th>
+                <th scope="col" className="py-3.5 px-4 font-medium">Explainability</th>
+                <th scope="col" className="py-3.5 px-4 font-medium">Decision policy</th>
+                <th scope="col" className="py-3.5 pl-4 font-medium text-right">CPU latency</th>
+              </tr>
+            </thead>
+            <tbody>
+              {architectureRows.map((row) => (
+                <tr key={row.model} className="border-b border-rule text-base">
+                  <td className="py-4 pr-6 font-medium text-ink whitespace-nowrap">
+                    {row.model}
+                  </td>
+                  <td className="py-4 px-4 num text-sm text-ink-2">{row.inputs}</td>
+                  <td className="py-4 px-4 text-sm text-muted">{row.diagnostics}</td>
+                  <td className="py-4 px-4 text-sm text-accent">{row.review}</td>
+                  <td className="py-4 pl-4 num text-sm text-cool text-right whitespace-nowrap">
+                    {row.latency}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* ── Section 4: Evaluation Disclosure & Close ── */}
+      <section
+        aria-labelledby="evaluation-heading"
+        className="bg-paper-3 border border-rule rounded-card p-8 md:p-12 space-y-8"
+      >
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-8 border-b border-rule pb-8">
+          <div className="space-y-1">
+            <span className="num text-3xl md:text-4xl font-medium text-ink block">
+              91.6%
+            </span>
+            <span className="text-sm text-muted block">
+              v3 angle-grouped 5-fold CV accuracy (0.975 AUC)
+            </span>
+          </div>
+          <div className="md:border-l md:border-rule md:pl-8 space-y-1">
+            <span className="num text-3xl md:text-4xl font-medium text-cool block">
+              96.8%
+            </span>
+            <span className="text-sm text-muted block">
+              Accuracy on v3 chips accepted above the 0.84 threshold
+            </span>
+          </div>
+          <div className="md:border-l md:border-rule md:pl-8 space-y-1">
+            <span className="num text-3xl md:text-4xl font-medium text-accent block">
+              83.9%
+            </span>
+            <span className="text-sm text-muted block">
+              Accepted automatically while flagging ambiguous targets for review
             </span>
           </div>
         </div>
 
-        {/* Subtle Radar Sweep Graphic Accent */}
-        <div className="relative shrink-0 flex items-center justify-center">
-          <div className="relative w-44 h-44 sm:w-56 sm:h-56 md:w-64 md:h-64 rounded-full border border-cyan-500/25 bg-slate-950/70 shadow-2xl flex items-center justify-center overflow-hidden">
-            {/* Range rings */}
-            <div className="absolute inset-4 rounded-full border border-cyan-500/15" />
-            <div className="absolute inset-12 rounded-full border border-cyan-500/15" />
-            <div className="absolute inset-20 rounded-full border border-cyan-500/20" />
-            {/* Center target indicator */}
-            <div className="w-2.5 h-2.5 rounded-full bg-cyan-400 shadow-glow z-10" />
-
-            {/* Radar crosshairs */}
-            <div className="absolute w-full h-[1px] bg-cyan-500/15" />
-            <div className="absolute h-full w-[1px] bg-cyan-500/15" />
-
-            {/* Simulated contact blips */}
-            <div className="absolute top-[28%] left-[64%] w-2 h-2 rounded-full bg-amber-400 animate-ping opacity-60" />
-            <div className="absolute top-[28%] left-[64%] w-1.5 h-1.5 rounded-full bg-amber-400" />
-            <div className="absolute bottom-[32%] left-[26%] w-1.5 h-1.5 rounded-full bg-cyan-400 opacity-80" />
-
-            {/* Rotating radar sweep beam */}
-            <div
-              className="absolute inset-0 origin-center animate-[spin_5s_linear_infinite]"
-              style={{
-                background: 'conic-gradient(from 0deg, transparent 0deg, transparent 270deg, rgba(56, 189, 248, 0.22) 360deg)',
-              }}
-            />
-
-            {/* Calibration readout */}
-            <div className="absolute bottom-2 font-mono text-[9px] text-cyan-400/70 tracking-widest uppercase">
-              C-BAND · 5.405 GHz
-            </div>
-          </div>
-        </div>
-      </RevealSection>
-
-      {/* ──────────────── 2. SYSTEM OVERVIEW IN BLOCKS ──────────────── */}
-      <RevealSection delay={0.1} className="space-y-6">
-        <div className="flex items-center justify-between flex-wrap gap-4 border-b border-white/5 pb-4">
-          <div>
-            <div className="flex items-center gap-2 mb-1">
-              <span className="w-1.5 h-4 rounded-full bg-cyan-400" />
-              <h2 className="text-xs font-mono font-bold uppercase tracking-widest text-cyan-300">
-                Core Architecture
-              </h2>
-            </div>
-            <h3 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
-              System Overview at a Glance
-            </h3>
-          </div>
-          <Link
-            to="/about"
-            className="inline-flex items-center gap-1.5 text-xs font-mono text-cyan-400 hover:text-cyan-300 transition-colors group"
-          >
-            <span>Explore Full Project Details</span>
-            <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
-            </svg>
-          </Link>
-        </div>
-
-        {/* 4 Compact Overview Blocks */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {/* Block 1 */}
-          <div className="glass-panel p-5 space-y-3 border-t-2 border-t-cyan-500/70 hover:border-white/20 transition-all flex flex-col justify-between">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs font-mono">
-                <span className="text-cyan-400 font-bold">01 · SENSOR DATA</span>
-                <span className="text-white/40">75×75 Grid</span>
-              </div>
-              <h4 className="text-base font-bold text-white tracking-tight">
-                Dual-Pol C-Band SAR
-              </h4>
-              <p className="text-xs text-slate-300 leading-relaxed font-sans">
-                Spaceborne synthetic aperture radar penetrating cloud decks and polar darkness. Ingests dual-polarization (HH & HV) decibel matrices alongside satellite incidence angle.
-              </p>
-            </div>
-            <div className="text-[11px] font-mono text-cyan-400/80 pt-2 border-t border-white/5">
-              Sentinel-1 IW GRDH
-            </div>
-          </div>
-
-          {/* Block 2 */}
-          <div className="glass-panel p-5 space-y-3 border-t-2 border-t-cyan-500/70 hover:border-white/20 transition-all flex flex-col justify-between">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs font-mono">
-                <span className="text-cyan-400 font-bold">02 · PREPROCESSING</span>
-                <span className="text-white/40">5×5 Window</span>
-              </div>
-              <h4 className="text-base font-bold text-white tracking-tight">
-                Adaptive Lee Filter
-              </h4>
-              <p className="text-xs text-slate-300 leading-relaxed font-sans">
-                Variance-weighted speckle reduction suppresses granular ocean clutter while preserving sharp metallic double-bounce reflection boundaries of vessels.
-              </p>
-            </div>
-            <div className="text-[11px] font-mono text-cyan-400/80 pt-2 border-t border-white/5">
-              Speckle noise suppression
-            </div>
-          </div>
-
-          {/* Block 3 */}
-          <div className="glass-panel p-5 space-y-3 border-t-2 border-t-cyan-500/70 hover:border-white/20 transition-all flex flex-col justify-between">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs font-mono">
-                <span className="text-cyan-400 font-bold">03 · DUAL INFERENCE</span>
-                <span className="text-white/40">Hybrid</span>
-              </div>
-              <h4 className="text-base font-bold text-white tracking-tight">
-                Neural & Texture Baseline
-              </h4>
-              <p className="text-xs text-slate-300 leading-relaxed font-sans">
-                Dual-branch ResNet50 fusion deep learning network evaluated alongside a calibrated 49-feature GLCM Haralick physical texture and clutter baseline.
-              </p>
-            </div>
-            <div className="text-[11px] font-mono text-cyan-400/80 pt-2 border-t border-white/5">
-              &lt; 50ms execution latency
-            </div>
-          </div>
-
-          {/* Block 4 */}
-          <div className="glass-panel p-5 space-y-3 border-t-2 border-t-cyan-500/70 hover:border-white/20 transition-all flex flex-col justify-between">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs font-mono">
-                <span className="text-cyan-400 font-bold">04 · EXPLAINABILITY</span>
-                <span className="text-white/40">Diagnostics</span>
-              </div>
-              <h4 className="text-base font-bold text-white tracking-tight">
-                Grad-CAM & Radar SNR
-              </h4>
-              <p className="text-xs text-slate-300 leading-relaxed font-sans">
-                10×10 localized gradient attention maps, real-time Target-to-Clutter Ratio (dB) telemetry, and incidence angle counterfactual sensitivity diagnostics.
-              </p>
-            </div>
-            <div className="text-[11px] font-mono text-cyan-400/80 pt-2 border-t border-white/5">
-              Explainable AI & Telemetry
-            </div>
-          </div>
-        </div>
-
-        {/* Quick Action Navigation Bar */}
-        <div className="glass-panel p-6 sm:p-8 flex flex-col sm:flex-row items-center justify-between gap-4 border border-white/10">
-          <div className="space-y-1 text-center sm:text-left">
-            <h4 className="text-base font-bold text-white">Looking for detailed project specifications?</h4>
-            <p className="text-xs text-slate-400 font-sans">
-              Read the complete documentation on the physical radar challenge, processing pipeline, benchmarks, and disclosures.
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+          <div className="lg:col-span-8 space-y-2">
+            <h2 id="evaluation-heading" className="text-2xl md:text-3xl font-medium text-ink">
+              Evaluation boundaries
+            </h2>
+            <p className="text-base text-ink-2 leading-relaxed">
+              Evaluated with coarse angle-grouped 5-fold CV on Statoil/C-CORE (N=1,604; no independent held-out test set): v3 reaches 91.6% full accuracy and accepts 83.9% of chips at 96.8% accuracy above the 0.84 threshold, flagging ambiguous contacts for human review.
             </p>
           </div>
-          <div className="flex items-center gap-3 shrink-0 flex-wrap justify-center">
-            <Link
-              to="/about"
-              className="px-4 py-2 rounded-xl text-xs font-medium bg-white/[0.06] border border-white/10 text-white hover:bg-white/[0.1] hover:border-white/20 transition-all font-mono"
-            >
-              Read About Section →
+          <div className="lg:col-span-4 flex flex-wrap lg:justify-end gap-3">
+            <Link to="/app" className="btn-primary">
+              Launch workspace
             </Link>
-            <Link
-              to="/app"
-              className="btn-primary px-4 py-2.5 rounded-xl text-xs font-semibold shadow-glow cursor-pointer"
-            >
-              Open Analysis Workspace
+            <Link to="/scene" className="btn-quiet">
+              Scan wide scenes
             </Link>
           </div>
         </div>
-      </RevealSection>
+      </section>
     </div>
   );
 }

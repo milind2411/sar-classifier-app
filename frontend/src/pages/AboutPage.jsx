@@ -1,360 +1,326 @@
 import { Link } from 'react-router-dom';
-import { motion } from 'framer-motion';
 import useDocumentTitle from '../hooks/useDocumentTitle';
 
 export default function AboutPage() {
   useDocumentTitle('About | SAR Classifier');
+
   const jumpLinks = [
-    { href: '#challenge', label: '01 · Physical Challenge' },
-    { href: '#pipeline', label: '02 · Radar Pipeline' },
-    { href: '#dataset', label: '03 · Dataset Provenance' },
-    { href: '#models', label: '04 · Dual Architectures' },
-    { href: '#benchmarks', label: '05 · Verified Benchmarks' },
-    { href: '#explainability', label: '06 · Explainability (XAI)' },
-    { href: '#disclosures', label: '07 · Disclosures & Boundaries' },
+    { href: '#challenge', label: 'Physical challenge' },
+    { href: '#pipeline', label: 'Radar pipeline' },
+    { href: '#dataset', label: 'Benchmark dataset' },
+    { href: '#models', label: 'Dual architectures' },
+    { href: '#benchmarks', label: 'Verified benchmarks' },
+    { href: '#explainability', label: 'Spatial explainability' },
+    { href: '#disclosures', label: 'Limitations' },
+    { href: '#datanotice', label: 'Data notice' },
   ];
 
   return (
-    <div className="max-w-5xl mx-auto space-y-12 py-6 md:py-10 px-2 sm:px-4">
+    <div className="max-w-5xl mx-auto space-y-16 py-6 md:py-10">
       {/* ── Page Header ── */}
-      <div className="space-y-4 border-b border-white/10 pb-6">
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-accent/10 border border-accent/25 text-accent text-xs font-mono font-medium">
-          <span className="w-2 h-2 rounded-full bg-accent" />
-          <span>System Specifications & Technical Reference</span>
-        </div>
-        <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">
-          About SAR Classifier
+      <header className="space-y-6 border-b border-rule pb-8">
+        <h1 className="text-ink">
+          Technical specification and radar physics.
         </h1>
-        <p className="text-slate-300 text-sm sm:text-base leading-relaxed max-w-3xl font-sans">
-          Comprehensive physical and technical documentation for the Sentinel-1 C-Band Automated Target Recognition 
-          system. Explaining satellite radar characteristics, speckle reduction, dual-model architectures, 
-          empirical benchmarks, spatial explainability, and transparent operational boundaries.
+        <p className="lead">
+          Documentation for the Sentinel-1 C-band ship and iceberg recognition system covering microwave scattering ambiguity, Lee speckle filtering, v1/v2/v3 model design, and operational boundaries.
         </p>
 
-        {/* Quick Jump Anchor Pill Bar */}
-        <div className="flex flex-wrap items-center gap-2 pt-2">
+        {/* Anchor Navigation */}
+        <nav aria-label="Document sections" className="flex flex-wrap items-center gap-2 pt-2">
           {jumpLinks.map((item) => (
             <a
               key={item.href}
               href={item.href}
-              className="text-[11px] font-mono px-3 py-1 rounded-lg bg-white/[0.04] border border-white/10 text-white/70 hover:text-white hover:bg-white/[0.08] hover:border-accent/40 transition-colors"
+              className="text-sm px-3 py-1.5 rounded-pill bg-paper-2 border border-rule text-ink-2 hover:text-ink hover:border-rule-2 transition-colors duration-micro"
             >
               {item.label}
             </a>
           ))}
-        </div>
-      </div>
+        </nav>
+      </header>
 
-      {/* ── 01. THE PHYSICAL CHALLENGE ── */}
-      <section id="challenge" className="glass-panel p-6 sm:p-8 space-y-4 scroll-mt-24 border border-white/10">
-        <div className="flex items-center gap-2">
-          <span className="w-1.5 h-4 rounded-full bg-amber-400" />
-          <h2 className="text-xs font-mono font-bold uppercase tracking-widest text-amber-300">
-            01 · The Physical Challenge
-          </h2>
-        </div>
-        <h3 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-          Distinguishing Vessels from Ice Hazards in Synthetic Aperture Radar
-        </h3>
-        <div className="text-slate-300 text-sm leading-relaxed font-sans space-y-3">
+      {/* ── 01. The Physical Challenge ── */}
+      <section id="challenge" className="space-y-4 scroll-mt-24">
+        <h2 className="text-ink">
+          Distinguishing vessels from ice in synthetic aperture radar
+        </h2>
+        <div className="text-ink-2 text-base leading-relaxed space-y-4 max-w-[68ch]">
           <p>
-            Maritime domain awareness in sub-polar corridors is severely constrained by weather. Optical and infrared 
-            satellite sensors cannot penetrate persistent cloud covers, advection fog, or the months of continuous darkness 
-            characteristic of high-latitude winter. Spaceborne C-band Synthetic Aperture Radar (SAR) transmits microwave pulses 
-            at 5.405 GHz that penetrate all atmospheric interference day and night.
+            Maritime domain awareness in sub-polar corridors is constrained by weather. Optical and infrared satellite sensors cannot penetrate persistent cloud cover, advection fog, or the months of polar darkness in high-latitude winter. Spaceborne C-band Synthetic Aperture Radar (SAR) transmits microwave pulses at 5.405 GHz that penetrate atmospheric interference day and night.
           </p>
           <p>
-            However, interpreting SAR radar imagery presents severe physical ambiguity. Ships are rigid metallic structures 
-            that produce sharp dihedral and trihedral corner-reflector scattering, resulting in concentrated, high-intensity 
-            double-bounce returns. Glacial icebergs, composed of compacted freshwater ice, produce intense volumetric 
-            scattering from internal crystalline facets and air bubbles that frequently mimic the backscatter magnitude of ships. 
-            Furthermore, surrounding ocean surfaces contribute turbulent capillary wave clutter, and varying satellite incidence 
-            angles alter surface reflectivity. Simple thresholding is fundamentally incapable of reliable operational classification.
+            Interpreting SAR radar imagery carries physical ambiguity. Ships are rigid metallic structures that produce sharp dihedral and trihedral corner-reflector scattering, resulting in concentrated, high-intensity double-bounce returns. Glacial icebergs, composed of compacted freshwater ice, produce intense volumetric scattering from internal crystalline facets and air bubbles that can match the backscatter amplitude of ships. Turbulent sea-surface clutter and varying satellite incidence angles shift surface reflectivity, making fixed thresholding unreliable.
           </p>
         </div>
       </section>
 
-      {/* ── 02. PROCESSING PIPELINE ── */}
-      <section id="pipeline" className="glass-panel p-6 sm:p-8 space-y-5 scroll-mt-24 border border-white/10">
-        <div className="flex items-center gap-2">
-          <span className="w-1.5 h-4 rounded-full bg-cyan-400" />
-          <h2 className="text-xs font-mono font-bold uppercase tracking-widest text-cyan-300">
-            02 · 4-Stage Processing Pipeline
+      {/* ── 02. Processing Pipeline ── */}
+      <section id="pipeline" className="border-t border-rule pt-12 space-y-6 scroll-mt-24">
+        <div className="space-y-2">
+          <h2 className="text-ink">
+            Four-stage radar transformation pipeline
           </h2>
+          <p className="text-ink-2 text-base max-w-[65ch]">
+            Every ingested radar chip passes through four sequential operations designed to attenuate sea clutter without blurring metallic deck signatures.
+          </p>
         </div>
-        <h3 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-          From Raw Decibel Backscatter to Target Classification
-        </h3>
-        <p className="text-slate-300 text-sm font-sans leading-relaxed">
-          The processing engine executes a strict 4-stage sequential transformation pipeline designed to preserve metallic 
-          boundaries while isolating true physical backscatter signals:
-        </p>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-1">
-          {/* Stage 1 */}
-          <div className="bg-slate-950/60 p-4 rounded-xl border border-white/10 space-y-2 flex flex-col justify-between">
-            <div className="space-y-1.5">
-              <span className="text-[10px] font-mono text-cyan-400 font-bold uppercase block">Stage 01</span>
-              <h4 className="text-sm font-bold text-white">Raw Polarimetric Ingestion</h4>
-              <p className="text-xs text-slate-300 font-sans leading-relaxed">
-                Ingests dual-polarization C-band matrices (<code className="text-cyan-300 font-mono">HH</code> co-pol and <code className="text-cyan-300 font-mono">HV</code> cross-pol in dB) extracted from Sentinel-1 IW GRDH products alongside satellite look angle <code className="text-cyan-300 font-mono">θ</code>.
-              </p>
+        <ol className="console-panels grid-cols-1 md:grid-cols-2 list-none p-0 m-0">
+          <li className="p-6 space-y-2">
+            <div className="flex items-baseline justify-between">
+              <h3 className="text-ink">Raw polarimetric ingestion</h3>
+              <span className="num text-sm text-cool">Stage 1</span>
             </div>
-            <div className="text-[11px] font-mono text-slate-400 pt-2 border-t border-white/5">
-              75×75 Grid (5,625 px/band)
-            </div>
-          </div>
-
-          {/* Stage 2 */}
-          <div className="bg-slate-950/60 p-4 rounded-xl border border-white/10 space-y-2 flex flex-col justify-between">
-            <div className="space-y-1.5">
-              <span className="text-[10px] font-mono text-cyan-400 font-bold uppercase block">Stage 02</span>
-              <h4 className="text-sm font-bold text-white">Adaptive Lee Speckle Filter</h4>
-              <p className="text-xs text-slate-300 font-sans leading-relaxed">
-                A 5×5 spatial Lee filter suppresses multiplicative speckle noise across homogeneous ocean clutter while preserving sharp metallic edges, weighted by global image variance.
-              </p>
-            </div>
-            <div className="text-[11px] font-mono text-slate-400 pt-2 border-t border-white/5">
-              5×5 Kernel · Edge Preserving
-            </div>
-          </div>
-
-          {/* Stage 3 */}
-          <div className="bg-slate-950/60 p-4 rounded-xl border border-white/10 space-y-2 flex flex-col justify-between">
-            <div className="space-y-1.5">
-              <span className="text-[10px] font-mono text-emerald-400 font-bold uppercase block">Stage 03</span>
-              <h4 className="text-sm font-bold text-white">Dual-Path Inference</h4>
-              <p className="text-xs text-slate-300 font-sans leading-relaxed">
-                The 3-channel composite tensor <code className="text-cyan-300 font-mono">[HH, HV, HH−HV]</code> feeds the ResNet50 fusion model, while a 49-feature texture vector is evaluated by the calibrated baseline.
-              </p>
-            </div>
-            <div className="text-[11px] font-mono text-slate-400 pt-2 border-t border-white/5">
-              Deep Neural + Classical Texture
-            </div>
-          </div>
-
-          {/* Stage 4 */}
-          <div className="bg-slate-950/60 p-4 rounded-xl border border-white/10 space-y-2 flex flex-col justify-between">
-            <div className="space-y-1.5">
-              <span className="text-[10px] font-mono text-amber-400 font-bold uppercase block">Stage 04</span>
-              <h4 className="text-sm font-bold text-white">Telemetry & Attribution</h4>
-              <p className="text-xs text-slate-300 font-sans leading-relaxed">
-                Outputs probability, confidence, Target-to-Clutter Ratio (dB), Equivalent Number of Looks (ENL), and localized Grad-CAM spatial activation heatmaps.
-              </p>
-            </div>
-            <div className="text-[11px] font-mono text-slate-400 pt-2 border-t border-white/5">
-              Audit Logging & Intelligence Export
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* ── 03. DATASET PROVENANCE ── */}
-      <section id="dataset" className="glass-panel p-6 sm:p-8 space-y-4 scroll-mt-24 border border-white/10">
-        <div className="flex items-center gap-2">
-          <span className="w-1.5 h-4 rounded-full bg-cyan-400" />
-          <h2 className="text-xs font-mono font-bold uppercase tracking-widest text-cyan-300">
-            03 · Ground-Truth Dataset Provenance
-          </h2>
-        </div>
-        <h3 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-          Kaggle Statoil/C-CORE Iceberg Classifier Challenge
-        </h3>
-        <p className="text-slate-300 text-sm leading-relaxed font-sans">
-          The models are trained and calibrated on the benchmark dataset from the 
-          <strong> Statoil/C-CORE Iceberg Classifier Challenge</strong>, comprising radar chips acquired by the European Space Agency’s 
-          <strong> Sentinel-1</strong> satellite constellation operating in C-band (5.405 GHz) Interferometric Wide (IW) swath mode.
-        </p>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
-          <div className="bg-slate-950/60 p-3.5 rounded-xl border border-white/5 space-y-1">
-            <span className="text-[10px] font-mono text-slate-400 uppercase block">Sample Count</span>
-            <span className="text-lg font-mono font-bold text-white">1,604</span>
-            <span className="text-[11px] text-slate-400 block font-sans">Labeled radar chips</span>
-          </div>
-          <div className="bg-slate-950/60 p-3.5 rounded-xl border border-white/5 space-y-1">
-            <span className="text-[10px] font-mono text-slate-400 uppercase block">Polarization</span>
-            <span className="text-lg font-mono font-bold text-cyan-300">HH + HV</span>
-            <span className="text-[11px] text-slate-400 block font-sans">Co-pol & cross-pol dB</span>
-          </div>
-          <div className="bg-slate-950/60 p-3.5 rounded-xl border border-white/5 space-y-1">
-            <span className="text-[10px] font-mono text-slate-400 uppercase block">Chip Dimensions</span>
-            <span className="text-lg font-mono font-bold text-white">75 × 75 px</span>
-            <span className="text-[11px] text-slate-400 block font-sans">Nominal 10m/px spacing</span>
-          </div>
-          <div className="bg-slate-950/60 p-3.5 rounded-xl border border-white/5 space-y-1">
-            <span className="text-[10px] font-mono text-slate-400 uppercase block">Incidence Angle</span>
-            <span className="text-lg font-mono font-bold text-amber-300">30° – 46°</span>
-            <span className="text-[11px] text-slate-400 block font-sans">Imputed median ~39.5°</span>
-          </div>
-        </div>
-      </section>
-
-      {/* ── 04. DUAL ARCHITECTURES ── */}
-      <section id="models" className="glass-panel p-6 sm:p-8 space-y-4 scroll-mt-24 border border-white/10">
-        <div className="flex items-center gap-2">
-          <span className="w-1.5 h-4 rounded-full bg-cyan-400" />
-          <h2 className="text-xs font-mono font-bold uppercase tracking-widest text-cyan-300">
-            04 · Dual-Model Architecture & Feature Engineering
-          </h2>
-        </div>
-        <h3 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-          Deep Learning Fusion & Classical Physical Texture Baseline
-        </h3>
-        <p className="text-slate-300 text-sm leading-relaxed font-sans">
-          To provide both high discriminatory classification capability and physics-grounded interpretability, the workstation implements two distinct classification pathways:
-        </p>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
-          {/* Primary Neural Model */}
-          <div className="bg-slate-950/60 p-5 rounded-xl border border-white/10 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-mono font-bold text-cyan-400 uppercase">Primary Model</span>
-              <span className="text-[10px] font-mono text-slate-400 bg-white/5 px-2 py-0.5 rounded">Deep Residual Network</span>
-            </div>
-            <h4 className="text-base font-bold text-white">Dual-Branch ResNet50 Fusion</h4>
-            <p className="text-xs text-slate-300 font-sans leading-relaxed">
-              Ingests a 3-channel composite tensor <code className="text-cyan-300 font-mono">[HH, HV, HH - HV]</code> filtered with a 5×5 Adaptive Lee filter using global raw variance weighting. This spatial representation fuses with a secondary Multi-Layer Perceptron (MLP) branch that ingests the satellite incidence angle <code className="text-cyan-300 font-mono">θ</code> before outputting a calibrated class probability.
+            <p className="text-sm text-ink-2 leading-relaxed">
+              Reads dual-polarization C-band matrices (<code className="font-mono text-cool">HH</code> co-pol and <code className="font-mono text-cool">HV</code> cross-pol in dB) from Sentinel-1 IW GRDH products alongside satellite look angle <code className="font-mono text-cool">θ</code>.
             </p>
-            <div className="text-[11px] font-mono text-slate-400 pt-1 border-t border-white/5">
-              Input format: <code className="text-white/80">[75×75×3] composite + [scalar θ]</code>
+            <div className="num text-sm text-muted pt-2 border-t border-rule">
+              75 × 75 grid (5,625 px per band)
             </div>
-          </div>
+          </li>
 
-          {/* Classical Baseline */}
-          <div className="bg-slate-950/60 p-5 rounded-xl border border-white/10 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-mono font-bold text-emerald-400 uppercase">Baseline Benchmark</span>
-              <span className="text-[10px] font-mono text-slate-400 bg-white/5 px-2 py-0.5 rounded">Gradient Boosted Decision Trees</span>
+          <li className="p-6 space-y-2">
+            <div className="flex items-baseline justify-between">
+              <h3 className="text-ink">Adaptive Lee speckle filter</h3>
+              <span className="num text-sm text-cool">Stage 2</span>
             </div>
-            <h4 className="text-base font-bold text-white">GLCM Haralick + Clutter Moments</h4>
-            <p className="text-xs text-slate-300 font-sans leading-relaxed">
-              Extracts 49 domain-specific physical radar features: 24 rotation-invariant Gray-Level Co-occurrence Matrix (GLCM) textures across distances 1 & 2, 24 statistical clutter distribution moments (skewness, kurtosis, peak-to-mean, energy), and satellite incidence angle. Provides an empirical benchmark against deep learning outputs.
+            <p className="text-sm text-ink-2 leading-relaxed">
+              A 5 × 5 spatial Lee filter suppresses multiplicative speckle noise over homogeneous sea surfaces while preserving sharp metallic scattering edges using global raw image variance.
             </p>
-            <div className="text-[11px] font-mono text-slate-400 pt-1 border-t border-white/5">
-              Features: <code className="text-white/80">49 physical texture and clutter descriptors</code>
+            <div className="num text-sm text-muted pt-2 border-t border-rule">
+              5 × 5 window with edge preservation
+            </div>
+          </li>
+
+          <li className="p-6 space-y-2">
+            <div className="flex items-baseline justify-between">
+              <h3 className="text-ink">Multi-model inference</h3>
+              <span className="num text-sm text-cool">Stage 3</span>
+            </div>
+            <p className="text-sm text-ink-2 leading-relaxed">
+              Feeds unfiltered raw dB, Lee-filtered <code className="font-mono text-cool">[HH, HV, HH − HV]</code>, and a 58-feature texture/morphology vector into the angle-free 6-model hybrid ensemble (v3), the 2-model 8-view TTA ensemble (v2), or ResNet50 fusion (v1).
+            </p>
+            <div className="num text-sm text-muted pt-2 border-t border-rule">
+              Neural ensembles and classical baseline
+            </div>
+          </li>
+
+          <li className="p-6 space-y-2">
+            <div className="flex items-baseline justify-between">
+              <h3 className="text-ink">Telemetry and review routing</h3>
+              <span className="num text-sm text-accent">Stage 4</span>
+            </div>
+            <p className="text-sm text-ink-2 leading-relaxed">
+              Outputs class probabilities, Target-to-Clutter Ratio (dB), Equivalent Number of Looks (ENL), v1 Grad-CAM spatial attribution maps, and selective human review flags on v2 and v3.
+            </p>
+            <div className="num text-sm text-muted pt-2 border-t border-rule">
+              Review threshold 0.84 on v3 · 0.825 on v2
+            </div>
+          </li>
+        </ol>
+      </section>
+
+      {/* ── 03. Benchmark Dataset ── */}
+      <section id="dataset" className="border-t border-rule pt-12 space-y-6 scroll-mt-24">
+        <div className="space-y-2">
+          <h2 className="text-ink">
+            Statoil and C-CORE benchmark dataset
+          </h2>
+          <p className="text-ink-2 text-base max-w-[65ch]">
+            Models were developed using radar chips from the Kaggle Statoil/C-CORE Iceberg Classifier Challenge, acquired by the European Space Agency Sentinel-1 constellation in C-band (5.405 GHz) Interferometric Wide (IW) swath mode.
+          </p>
+        </div>
+
+        <dl className="console-panels grid-cols-2 lg:grid-cols-4">
+          <div className="p-5 space-y-1">
+            <dt className="text-sm text-muted">Sample count</dt>
+            <dd className="num text-2xl font-medium text-ink">1,604</dd>
+            <dd className="text-sm text-muted">Labeled radar chips</dd>
+          </div>
+          <div className="p-5 space-y-1">
+            <dt className="text-sm text-muted">Polarization</dt>
+            <dd className="num text-2xl font-medium text-cool">HH + HV</dd>
+            <dd className="text-sm text-muted">Co-pol and cross-pol dB</dd>
+          </div>
+          <div className="p-5 space-y-1">
+            <dt className="text-sm text-muted">Chip dimensions</dt>
+            <dd className="num text-2xl font-medium text-ink">75 × 75 px</dd>
+            <dd className="text-sm text-muted">Nominal 10 m/px spacing</dd>
+          </div>
+          <div className="p-5 space-y-1">
+            <dt className="text-sm text-muted">Incidence angle</dt>
+            <dd className="num text-2xl font-medium text-accent">30° to 46°</dd>
+            <dd className="text-sm text-muted">Imputed median 39.5°</dd>
+          </div>
+        </dl>
+      </section>
+
+      {/* ── 04. Dual Architectures ── */}
+      <section id="models" className="border-t border-rule pt-12 space-y-6 scroll-mt-24">
+        <div className="space-y-2">
+          <h2 className="text-ink">
+            Hybrid ensemble (v3), ensemble (v2), and ResNet50 (v1)
+          </h2>
+          <p className="text-ink-2 text-base max-w-[65ch]">
+            The system provides three selectable deep learning models plus a 58-feature angle-free classical baseline.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <div className="console-panel p-6 space-y-3">
+            <div className="flex items-baseline justify-between gap-2 border-b border-rule pb-3">
+              <h3 className="text-ink">Hybrid Ensemble (v3)</h3>
+              <span className="badge badge-iceberg">Default model</span>
+            </div>
+            <p className="text-sm text-ink-2 leading-relaxed">
+              Angle-free 6-model meta-learner combining ConvNeXt-Tiny, DenseNet-121, Small CNN Raw, 58-feature XGBoost, and v2 EfficientNetV2-S/Small CNN via L2 logistic stacking. Ignores <code className="font-mono text-accent">θ</code> and routes predictions below 0.84 confidence to human review.
+            </p>
+            <div className="num text-sm text-muted pt-2 border-t border-rule">
+              Input: Raw dB + 7x7 Lee (θ ignored)
+            </div>
+          </div>
+
+          <div className="console-panel p-6 space-y-3">
+            <div className="flex items-baseline justify-between gap-2 border-b border-rule pb-3">
+              <h3 className="text-ink">Ensemble (v2)</h3>
+              <span className="badge border-rule text-ink-2">Review threshold</span>
+            </div>
+            <p className="text-sm text-ink-2 leading-relaxed">
+              Combines EfficientNetV2-S and a custom Small CNN using 8-view test-time augmentation (TTA) across dihedral flips and rotations. Operates strictly on Lee-filtered image arrays, ignoring <code className="font-mono text-accent">θ</code>, with a 0.825 review gate.
+            </p>
+            <div className="num text-sm text-muted pt-2 border-t border-rule">
+              Input: [75 × 75 × 3] Lee image (θ ignored)
+            </div>
+          </div>
+
+          <div className="console-panel p-6 space-y-3">
+            <div className="flex items-baseline justify-between gap-2 border-b border-rule pb-3">
+              <h3 className="text-ink">ResNet50 fusion (v1)</h3>
+              <span className="badge badge-ship">Legacy (v1)</span>
+            </div>
+            <p className="text-sm text-ink-2 leading-relaxed">
+              Combines a convolutional ResNet50 backbone over Lee-filtered <code className="font-mono text-cool">[HH, HV, HH − HV]</code> chips with an auxiliary MLP branch encoding satellite incidence angle <code className="font-mono text-cool">θ</code>. Supports Grad-CAM spatial attribution and incidence angle sweeps.
+            </p>
+            <div className="num text-sm text-muted pt-2 border-t border-rule">
+              Input: [75 × 75 × 3] composite + scalar θ
             </div>
           </div>
         </div>
-      </section>
 
-      {/* ── 05. VERIFIED METRICS ── */}
-      <section id="benchmarks" className="glass-panel p-6 sm:p-8 space-y-4 scroll-mt-24 border border-white/10">
-        <div className="flex items-center gap-2">
-          <span className="w-1.5 h-4 rounded-full bg-emerald-400" />
-          <h2 className="text-xs font-mono font-bold uppercase tracking-widest text-emerald-300">
-            05 · Verified Evaluation Metrics
-          </h2>
-        </div>
-        <h3 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-          Ground-Truth Validated Performance
-        </h3>
-        <p className="text-slate-300 text-sm leading-relaxed font-sans">
-          All performance metrics are grounded in verified evaluations on held-out test sets and automated test suites:
-        </p>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
-          <div className="bg-slate-950/60 p-4 rounded-xl border border-white/5 space-y-1">
-            <span className="text-[10px] font-mono text-slate-400 uppercase block">Classical Baseline</span>
-            <span className="text-2xl font-mono font-bold text-emerald-400">89.97%</span>
-            <span className="text-[11px] text-slate-400 block font-sans">5-Fold CV (0.964 ROC-AUC)</span>
+        <div className="console-panel p-6 space-y-2">
+          <div className="flex items-baseline justify-between gap-2 flex-wrap">
+            <h3 className="text-base font-medium text-ink">GLCM, clutter, and morphology XGBoost (v3)</h3>
+            <span className="text-sm text-muted">Comparison baseline &amp; v3 L1 stack vote</span>
           </div>
-          <div className="bg-slate-950/60 p-4 rounded-xl border border-white/5 space-y-1">
-            <span className="text-[10px] font-mono text-slate-400 uppercase block">Model Agreement</span>
-            <span className="text-base font-mono font-bold text-cyan-300 pt-1 block">Concordant</span>
-            <span className="text-[11px] text-slate-400 block font-sans">Matches baseline on samples</span>
-          </div>
-          <div className="bg-slate-950/60 p-4 rounded-xl border border-white/5 space-y-1">
-            <span className="text-[10px] font-mono text-slate-400 uppercase block">CPU Inference Time</span>
-            <span className="text-2xl font-mono font-bold text-cyan-400">&lt; 50 ms</span>
-            <span className="text-[11px] text-slate-400 block font-sans">High-speed execution</span>
-          </div>
-          <div className="bg-slate-950/60 p-4 rounded-xl border border-white/5 space-y-1">
-            <span className="text-[10px] font-mono text-slate-400 uppercase block">Automated Test Suite</span>
-            <span className="text-2xl font-mono font-bold text-white">71 / 71</span>
-            <span className="text-[11px] text-slate-400 block font-sans">100% test pass rate</span>
-          </div>
-        </div>
-      </section>
-
-      {/* ── 06. EXPLAINABILITY (GRAD-CAM) ── */}
-      <section id="explainability" className="glass-panel p-6 sm:p-8 space-y-4 scroll-mt-24 border border-white/10">
-        <div className="flex items-center gap-2">
-          <span className="w-1.5 h-4 rounded-full bg-cyan-400" />
-          <h2 className="text-xs font-mono font-bold uppercase tracking-widest text-cyan-300">
-            06 · Explainable AI (XAI) & Spatial Attribution
-          </h2>
-        </div>
-        <h3 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-          Grad-CAM Spatial Attribution: Reducing Black-Box Opacity
-        </h3>
-        <div className="text-slate-300 text-sm leading-relaxed font-sans space-y-3">
-          <p>
-            To understand why the deep learning network reaches a specific verdict, the system generates Gradient-weighted 
-            Class Activation Mapping (Grad-CAM) heatmaps. Rather than blindly targeting the final convolution layer 
-            (<code className="text-cyan-300 font-mono text-xs">conv5_block3_3_conv</code>), which collapses to an overly coarse 3×3 grid on small 75×75 chips, 
-            the explainability engine targets <code className="text-cyan-300 font-mono text-xs">conv3_block4_3_conv</code> to produce a localized 10×10 attention map.
-          </p>
-          <p>
-            A class-aware target gradient scoring formula ensures that vessel detections (P(Iceberg) &lt; 0.5) generate active, vibrant attention peaks 
-            rather than zeroed-out ReLU gradients. This provides analysts with clear visual validation that the network focuses on genuine metallic 
-            corner reflections for vessels rather than surrounding ocean speckle.
+          <p className="text-sm text-ink-2 leading-relaxed">
+            Extracts 58 strictly angle-free physical radar features: 24 rotation-invariant Haralick textures (GLCM d=1, 2) and 24 statistical clutter moments on 5x5 Lee channels, plus 10 raw-dB target morphology and linear-power radiometry features.
           </p>
         </div>
       </section>
 
-      {/* ── 07. TRANSPARENT LIMITATIONS & DISCLOSURES ── */}
-      <section id="disclosures" className="glass-panel p-6 sm:p-8 space-y-4 scroll-mt-24 border border-amber-500/20">
-        <div className="flex items-center gap-2">
-          <span className="w-1.5 h-4 rounded-full bg-amber-400" />
-          <h2 className="text-xs font-mono font-bold uppercase tracking-widest text-amber-300">
-            07 · Transparent Limitations & Disclosures
+      {/* ── 05. Verified Benchmarks ── */}
+      <section id="benchmarks" className="border-t border-rule pt-12 space-y-6 scroll-mt-24">
+        <div className="space-y-3">
+          <h2 className="text-ink">
+            Cross-validated performance and human review yield
           </h2>
+          <p className="text-ink-2 text-base max-w-[68ch]">
+            Evaluated via coarse angle-grouped 5-fold cross-validation on Statoil/C-CORE (N=1,604; no independent test set): Hybrid Ensemble (v3) achieves 91.6% overall accuracy (0.975 AUC) and accepts 83.9% of chips at 96.8% accuracy above the 0.84 threshold.
+          </p>
         </div>
-        <h3 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-          Known Constraints & Operational Boundaries
-        </h3>
-        <p className="text-slate-300 text-sm leading-relaxed font-sans">
-          To maintain scientific integrity and operational honesty, the following constraints are explicitly documented:
-        </p>
 
-        <div className="space-y-3 pt-1 text-xs text-slate-300 font-sans leading-relaxed">
-          <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/25 space-y-1">
-            <strong className="text-amber-300 font-mono text-xs uppercase block">
-              1. Incidence Angle Sweep is a Model Sensitivity Probe
-            </strong>
-            <p>
-              The angle sweep simulator on the Analysis Workspace (<code className="text-cyan-300 font-mono">/app</code>) tests the neural network’s mathematical response by varying the scalar incidence angle input <code className="text-cyan-300 font-mono">θ</code> across 30° to 46° for a static image tensor. It is a counterfactual model diagnostic, not a physical electromagnetic re-simulation of radar wave scattering under differing satellite look geometries.
+        <dl className="console-panels grid-cols-2 lg:grid-cols-4">
+          <div className="p-5 space-y-1">
+            <dt className="text-sm text-muted">v3 overall accuracy</dt>
+            <dd className="num text-2xl font-medium text-ink">91.6%</dd>
+            <dd className="text-sm text-muted">Angle-grouped 5-fold CV (0.975 AUC)</dd>
+          </div>
+          <div className="p-5 space-y-1">
+            <dt className="text-sm text-muted">Accepted accuracy</dt>
+            <dd className="num text-2xl font-medium text-cool">96.8%</dd>
+            <dd className="text-sm text-muted">At 0.84 v3 review threshold</dd>
+          </div>
+          <div className="p-5 space-y-1">
+            <dt className="text-sm text-muted">Automated yield</dt>
+            <dd className="num text-2xl font-medium text-accent">83.9%</dd>
+            <dd className="text-sm text-muted">Accepted without escalation</dd>
+          </div>
+          <div className="p-5 space-y-1">
+            <dt className="text-sm text-muted">CPU latency</dt>
+            <dd className="num text-2xl font-medium text-ink">50 ms to ~1.5 s</dd>
+            <dd className="text-sm text-muted">Under 50 ms v1 · 160 ms v2 · ~1.5 s v3</dd>
+          </div>
+        </dl>
+      </section>
+
+      {/* ── 06. Spatial Explainability ── */}
+      <section id="explainability" className="border-t border-rule pt-12 space-y-4 scroll-mt-24">
+        <h2 className="text-ink">
+          Spatial attribution via mid-network Grad-CAM
+        </h2>
+        <div className="text-ink-2 text-base leading-relaxed space-y-4 max-w-[68ch]">
+          <p>
+            Instead of reading the final convolution layer (<code className="font-mono text-cool">conv5_block3_3_conv</code>), which collapses 75 × 75 chips down to a coarse 3 × 3 spatial grid, the v1 explainability module inspects <code className="font-mono text-cool">conv3_block4_3_conv</code> to retain a localized 10 × 10 attention map.
+          </p>
+          <p>
+            Class-aware gradient target scoring ensures that vessel detections (<span className="num">P(Iceberg) &lt; 0.5</span>) highlight active metallic corner reflectors rather than vanishing under positive-only class gradients.
+          </p>
+        </div>
+      </section>
+
+      {/* ── 07. Limitations & Disclosures ── */}
+      <section id="disclosures" className="border-t border-rule pt-12 space-y-6 scroll-mt-24">
+        <h2 className="text-ink">
+          Known constraints and operational boundaries
+        </h2>
+
+        <div className="space-y-4">
+          <div className="p-5 rounded-card bg-accent-soft border border-rule-2 space-y-1.5">
+            <h3 className="text-base font-medium text-accent">
+              Incidence angle sweep is a ResNet50 (v1) sensitivity diagnostic
+            </h3>
+            <p className="text-sm text-ink-2 leading-relaxed">
+              The angle sweep simulator in <code className="font-mono text-cool">/app</code> evaluates how the v1 ResNet50 model responds across scalar incidence inputs from 30° to 46° on a fixed radar matrix. It does not synthesize physical backscatter changes under different viewing geometries. Both the v2 and v3 ensembles ignore incidence angle entirely.
             </p>
           </div>
 
-          <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/25 space-y-1">
-            <strong className="text-amber-300 font-mono text-xs uppercase block">
-              2. ResNet50 Multi-Fold Benchmarks Pending Fresh Benchmark
-            </strong>
-            <p>
-              While the classical baseline holds verified 5-fold cross-validation metrics (89.97% accuracy, 0.964 AUC), the original cross-validation metrics for the ResNet50 fold checkpoint were lost during an earlier kernel restart. While side-by-side evaluation confirms solid agreement on sample chips, formal multi-fold numerical benchmarks for the deep learning checkpoint are pending fresh re-computation.
+          <div className="p-5 rounded-card bg-paper-2 border border-rule space-y-1.5">
+            <h3 className="text-base font-medium text-ink">
+              Evaluation dataset boundaries
+            </h3>
+            <p className="text-sm text-ink-2 leading-relaxed">
+              Cross-validated on Statoil/C-CORE (N=1,604; no independent test set): Hybrid Ensemble (v3) achieves 91.6% overall accuracy via angle-grouped 5-fold CV and accepts 83.9% of chips at 96.8% accuracy above the 0.84 confidence threshold, flagging the rest for human review.
             </p>
           </div>
         </div>
       </section>
 
-      {/* ── Navigation Return CTA ── */}
-      <div className="flex items-center justify-between pt-2 flex-wrap gap-4">
-        <Link
-          to="/app"
-          className="btn-primary inline-flex items-center gap-2 text-sm font-semibold shadow-glow px-5 py-2.5 cursor-pointer"
-        >
-          <span>Launch Analysis Workspace</span>
-          <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
-          </svg>
+      {/* ── 08. Data Notice ── */}
+      <section id="datanotice" className="border-t border-rule pt-12 space-y-4 scroll-mt-24">
+        <h2 className="text-ink">
+          Competition data notice and licensing
+        </h2>
+        <div className="text-ink-2 text-base leading-relaxed space-y-4 max-w-[68ch]">
+          <p>
+            <strong className="text-ink font-medium">Portfolio demonstration:</strong> Code and documentation are published for technical and portfolio demonstration.
+          </p>
+          <p>
+            <strong className="text-ink font-medium">Kaggle Statoil/C-CORE dataset rules:</strong> No proprietary competition chips or derived competition extracts are redistributed inside the public repository, Docker images, or deployments. Built-in demo chips provide synthetic/curated inputs matching the schema.
+          </p>
+          <p>
+            <strong className="text-ink font-medium">License scope:</strong> Application licensing applies solely to original code written for SAR Vision and does not confer rights to external satellite data products.
+          </p>
+        </div>
+      </section>
+
+      {/* ── Bottom Actions ── */}
+      <div className="border-t border-rule pt-8 flex flex-wrap items-center justify-between gap-4">
+        <Link to="/app" className="btn-primary">
+          Launch analysis workspace
         </Link>
-        <Link
-          to="/"
-          className="btn-secondary text-xs inline-flex items-center gap-1.5 text-slate-300 hover:text-white"
-        >
-          <span>← Back to Overview</span>
+        <Link to="/" className="btn-quiet">
+          Return to overview
         </Link>
       </div>
     </div>

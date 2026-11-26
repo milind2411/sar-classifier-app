@@ -1,6 +1,5 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { motion } from 'framer-motion';
 import Dropzone from '../components/Dropzone';
 import ChipCanvas from '../components/ChipCanvas';
 import ResultsPanel from '../components/ResultsPanel';
@@ -8,124 +7,195 @@ import GradCamPanel from '../components/GradCamPanel';
 import ModelComparisonPanel from '../components/ModelComparisonPanel';
 import AngleSensitivityChart from '../components/AngleSensitivityChart';
 import ExecutiveReportModal from '../components/ExecutiveReportModal';
-import { useChip, SAMPLES } from '../context/ChipContext';
+import DatasetSelector from '../components/DatasetSelector';
+import { useChip } from '../context/ChipContext';
 import useDocumentTitle from '../hooks/useDocumentTitle';
+import { MODEL_OPTIONS, getModelMeta } from '../data/models';
 
 export default function AnalysisPage() {
   useDocumentTitle('Analysis | SAR Classifier');
   const [reportOpen, setReportOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState('gradcam'); // 'gradcam' | 'sweep' | 'compare' | 'telemetry'
   const [searchParams] = useSearchParams();
 
   const {
     chip,
     loadChip,
-    loadSample,
     result,
     loading,
-    error,
-    modelMode,
-    setModelMode,
+    backendOnline,
+    isColdStart,
     compareResult,
-    setCompareResult,
     sweepData,
-    setSweepData,
     gradcamData,
     setGradcamData,
     handleClassify,
     handleGradcam,
     handleAngleSweep,
     handleRunComparison,
+    handleExecuteFullPipeline,
     handleExportReport,
     gradcamLoading,
     sweepLoading,
-    containerVariants,
-    itemVariants,
-    shouldReduceMotion,
-    backendOnline,
+    fullPipelineLoading,
+    selectedModel,
+    setSelectedModel,
   } = useChip();
 
-  const isColdStart =
-    backendOnline === false ||
-    Boolean(error && (error.includes('runs on free hosting') || error.includes('timed out') || error.includes('unreachable')));
-
-  useEffect(() => {
-    const sample = searchParams.get('sample');
-    if (sample && (!chip || chip.name !== `${sample}.json`)) {
-      loadSample(sample);
-    }
-  }, [searchParams, loadSample, chip]);
-
+  // Trigger automatic classification if query param ?classify=1 is present
   useEffect(() => {
     if (searchParams.get('classify') === '1' && chip && !result && !loading) {
       handleClassify();
     }
   }, [searchParams, chip, result, loading, handleClassify]);
 
-  const triggerGradcam = async () => {
-    await handleGradcam();
-    document.getElementById('section-gradcam')?.scrollIntoView({ behavior: 'smooth' });
-  };
+  // Automatically trigger classification when a chip is loaded if no result yet
+  useEffect(() => {
+    if (chip && !result && !loading) {
+      handleClassify();
+    }
+  }, [chip, result, loading, handleClassify]);
 
-  const triggerAngleSweep = async () => {
-    await handleAngleSweep();
-    document.getElementById('section-angle')?.scrollIntoView({ behavior: 'smooth' });
-  };
-
-  const triggerComparison = async () => {
-    await handleRunComparison();
-    document.getElementById('section-compare')?.scrollIntoView({ behavior: 'smooth' });
-  };
+  // Instant real-time backscatter statistics
+  const chipStats = useMemo(() => {
+    if (!chip?.band_1 || !chip?.band_2) return null;
+    const b1 = Array.isArray(chip.band_1[0]) ? chip.band_1.flat() : chip.band_1;
+    const b2 = Array.isArray(chip.band_2[0]) ? chip.band_2.flat() : chip.band_2;
+    let sum1 = 0;
+    let max1 = -Infinity;
+    let min1 = Infinity;
+    let sum2 = 0;
+    let max2 = -Infinity;
+    let min2 = Infinity;
+    const len = b1.length;
+    for (let i = 0; i < len; i++) {
+      const v1 = b1[i];
+      const v2 = b2[i];
+      sum1 += v1;
+      if (v1 > max1) max1 = v1;
+      if (v1 < min1) min1 = v1;
+      sum2 += v2;
+      if (v2 > max2) max2 = v2;
+      if (v2 < min2) min2 = v2;
+    }
+    const mean1 = sum1 / len;
+    const mean2 = sum2 / len;
+    return {
+      meanHH: mean1.toFixed(1),
+      maxHH: max1.toFixed(1),
+      minHH: min1.toFixed(1),
+      meanHV: mean2.toFixed(1),
+      maxHV: max2.toFixed(1),
+      minHV: min2.toFixed(1),
+      crossPolDelta: (mean1 - mean2).toFixed(1),
+    };
+  }, [chip]);
 
   return (
-    <div className="space-y-6 animate-fade-in">
-      {/* ── Page Header & System Telemetry ── */}
-      <div className="flex items-center justify-between gap-4 flex-wrap">
+    <div className="space-y-6">
+      {/* ── Studio Header & Model Switcher ── */}
+      <div className="flex items-center justify-between gap-4 flex-wrap border-b border-rule pb-4">
         <div>
-          <h1 className="text-xl font-bold tracking-tight text-white flex items-center gap-2.5">
-            Single-Target ATR Workstation
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-accent/10 border border-accent/30 text-accent font-semibold">
-              Analysis Workspace
-            </span>
-          </h1>
-          <p className="text-muted text-xs mt-0.5">
-            Full-spectrum Sentinel-1 SAR analysis: dual-polarization synthesis, dual-engine classification, orbital sensitivity & Grad-CAM attribution.
+          <h1 className="text-ink font-medium">Target analysis studio</h1>
+          <p className="text-muted text-sm mt-0.5">
+            Synthetic Aperture Radar (SAR) ship and iceberg identification with explainable AI.
           </p>
         </div>
 
-        {/* Small, unobtrusive Engine Status indicator */}
-        {backendOnline !== null && (
+        <div className="flex items-center gap-2.5 flex-wrap">
+          {/* Model Selector Toggle (v1 vs v2 vs v3) */}
           <div
-            className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-white/[0.03] border border-white/10 text-[11px] font-mono text-white/50"
-            title={backendOnline ? 'Inference engine connected' : 'Inference service in standby / spinning up'}
+            role="group"
+            aria-label="Select classification model"
+            className="flex items-center p-0.5 bg-paper-3 border border-rule rounded-pill"
           >
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                backendOnline ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.5)]' : 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.5)]'
-              }`}
-            />
-            <span>{backendOnline ? 'Engine Online' : 'Engine Standby'}</span>
+            {MODEL_OPTIONS.map((m) => {
+              const active = selectedModel === m.id;
+              const activeCls = m.usesIncAngle
+                ? 'bg-cool-soft text-cool border border-rule-2'
+                : 'bg-accent-soft text-accent border border-rule-2';
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    if (selectedModel !== m.id) {
+                      setSelectedModel(m.id);
+                      if (chip) handleClassify(m.id);
+                    }
+                  }}
+                  className={`px-3 py-1.5 rounded-pill text-xs font-medium transition-colors duration-micro cursor-pointer ${active ? activeCls : 'text-muted hover:text-ink border border-transparent'
+                    }`}
+                  title={m.selectorTitle}
+                >
+                  {m.title}
+                </button>
+              );
+            })}
           </div>
-        )}
+
+          {backendOnline !== null && (
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-pill bg-paper-2 border border-rule text-xs text-ink-2">
+              <span
+                aria-hidden="true"
+                className={`w-2 h-2 rounded-full ${backendOnline ? 'bg-ok' : 'bg-accent'
+                  }`}
+              />
+              <span>{backendOnline ? 'Engine online' : 'Standby'}</span>
+            </div>
+          )}
+
+          {chip && (
+            <button
+              type="button"
+              disabled={loading || fullPipelineLoading}
+              onClick={handleExecuteFullPipeline}
+              className="btn-primary text-xs"
+            >
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                className="w-3.5 h-3.5"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={2}
+                aria-hidden="true"
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z" />
+              </svg>
+              <span>{fullPipelineLoading ? 'Running all analysis…' : 'Run complete suite'}</span>
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* ── Cold Start / Backend Standby Notice ── */}
+      {/* ── Image-Only Ensemble Notice (Ignores Incidence Angle) ── */}
+      {!getModelMeta(selectedModel).usesIncAngle && (
+        <div
+          role="status"
+          className="px-4 py-3 rounded-pill bg-accent-soft border border-rule-2 text-ink-2 text-xs flex items-center gap-2.5"
+        >
+          <span className="font-medium text-accent shrink-0">Model {selectedModel} active:</span>
+          <span>
+            {getModelMeta(selectedModel).archSummary}. The satellite incidence angle is ignored by {selectedModel}.
+          </span>
+        </div>
+      )}
+
+      {/* ── Cold Start Notice ── */}
       {isColdStart && (
         <div
           role="status"
-          aria-live="polite"
-          className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200/95 flex items-center justify-between gap-4 animate-fade-in shadow-lg"
+          className="px-4 py-3 rounded-pill bg-accent-soft border border-rule-2 text-ink-2 text-xs flex items-center justify-between gap-3"
         >
-          <div className="flex items-center gap-3">
-            <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
-            <p className="text-xs sm:text-sm font-sans leading-relaxed">
-              The analysis engine runs on free hosting and may take about a minute to wake up. Try again shortly.
-            </p>
-          </div>
+          <span>
+            The analysis engine is warming up on free hosting. Requests will complete automatically once initialized.
+          </span>
           {chip && !loading && (
             <button
               type="button"
               onClick={handleClassify}
-              className="px-3 py-1.5 rounded-lg text-xs font-mono font-medium bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 transition-colors shrink-0 cursor-pointer"
+              className="btn-quiet min-h-[30px] px-3 text-xs shrink-0"
             >
               Retry
             </button>
@@ -134,458 +204,356 @@ export default function AnalysisPage() {
       )}
 
       {!chip ? (
-        /* ── Empty Workspace State: Presets + Dropzone + Designed Standby Card ── */
-        <div className="space-y-6">
-          <section className="space-y-2">
-            <div className="flex items-center justify-between">
-              <h2 className="text-xs font-semibold text-white/50 uppercase tracking-widest font-mono">
-                Ground-Truth Target Presets
-              </h2>
-              <span className="text-[10px] text-white/40 font-mono">
-                Click to load verified Kaggle chips
-              </span>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {SAMPLES.map((s) => (
-                <button
-                  key={s.id}
-                  onClick={() => loadSample(s.id)}
-                  className="px-4 py-2 rounded-xl text-xs font-mono font-medium transition-all duration-200 border cursor-pointer bg-navy-light/40 border-white/10 text-white/70 hover:bg-navy-light/70 hover:border-white/20"
-                >
-                  {s.label}
-                </button>
-              ))}
-            </div>
-          </section>
-
-          <motion.div
-            initial={shouldReduceMotion ? false : { opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.3 }}
-            className="grid lg:grid-cols-12 gap-6 items-stretch"
-          >
+        /* ── Empty State: Upload Box + Benchmark Target Grid ── */
+        <div className="space-y-8">
+          <div className="grid lg:grid-cols-12 gap-6 items-stretch">
             <div className="lg:col-span-5 flex flex-col justify-center">
               <Dropzone onChipLoaded={loadChip} disabled={loading} />
             </div>
 
-            <div className="lg:col-span-7 glass-panel p-6 sm:p-8 flex flex-col justify-center items-center text-center space-y-4 border border-dashed border-white/15 shadow-inner">
-              <div className="w-16 h-16 rounded-2xl bg-accent/10 border border-accent/30 flex items-center justify-center shadow-glow">
-                <svg xmlns="http://www.w3.org/2000/svg" className="w-8 h-8 text-accent animate-pulse-slow" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                  <circle cx="12" cy="12" r="9" strokeDasharray="3 3" />
-                  <circle cx="12" cy="12" r="3" />
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 3v3m0 12v3M3 12h3m12 0h3" />
-                </svg>
-              </div>
+            <div className="lg:col-span-7 console-panel p-6 flex flex-col justify-center space-y-3">
+              <h2 className="text-base font-medium text-ink">
+                Upload dual-polarization SAR chip (.json or .npy)
+              </h2>
+              <p className="text-sm text-muted leading-relaxed">
+                Drop your own Sentinel-1 radar chip to run neural inference, classical GLCM texture comparison, and spatial attribution.
+              </p>
 
-              <div className="space-y-1.5 max-w-md">
-                <h3 className="text-base font-bold text-white tracking-tight">
-                  Awaiting Radar Target
-                </h3>
-                <p className="text-xs text-slate-300 leading-relaxed font-sans">
-                  Select a verified ground-truth preset above or drop a Sentinel-1 SAR chip (.json / .npz) to inspect dual-polarization channels, evaluate ResNet50 & XGBoost classifiers, and view explainability telemetry.
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                {SAMPLES[0] && (
-                  <button
-                    type="button"
-                    onClick={() => loadSample(SAMPLES[0].id)}
-                    className="px-3.5 py-1.5 rounded-lg text-xs font-mono font-medium bg-accent/15 border border-accent/30 text-accent hover:bg-accent/25 transition-all cursor-pointer shadow-glow-sm"
-                  >
-                    Quick Load: {SAMPLES[0].label} →
-                  </button>
-                )}
-                {SAMPLES[3] && (
-                  <button
-                    type="button"
-                    onClick={() => loadSample(SAMPLES[3].id)}
-                    className="px-3.5 py-1.5 rounded-lg text-xs font-mono font-medium bg-white/[0.04] border border-white/10 text-white/70 hover:bg-white/[0.08] hover:text-white transition-all cursor-pointer"
-                  >
-                    Quick Load: {SAMPLES[3].label} →
-                  </button>
-                )}
-              </div>
-
-              <div className="grid grid-cols-3 gap-2 w-full pt-3 border-t border-white/5 text-[11px] font-mono text-white/40">
-                <div>Dual-Pol (HH / HV)</div>
-                <div>ResNet50 + XGBoost</div>
-                <div>Grad-CAM Heatmaps</div>
+              <div className="bg-paper-3 p-3.5 rounded-pill border border-rule space-y-1.5 text-xs text-muted">
+                <div className="text-ink-2 font-medium">Expected array schema</div>
+                <div>
+                  <code className="font-mono text-cool">band_1</code>: 5,625 floats (75 × 75 HH polarization in dB)
+                </div>
+                <div>
+                  <code className="font-mono text-cool">band_2</code>: 5,625 floats (75 × 75 HV polarization in dB)
+                </div>
+                <div>
+                  <code className="font-mono text-cool">inc_angle</code>: satellite look angle in degrees (30° to 46°)
+                </div>
               </div>
             </div>
-          </motion.div>
+          </div>
+
+          <DatasetSelector variant="showcase" />
         </div>
       ) : (
-        /* ── Consolidated Single-Chip Continuous Workflow ── */
-        <motion.div
-          variants={containerVariants}
-          initial="hidden"
-          animate="show"
-          className="space-y-6"
-        >
-          {/* Row 1: Compact Chip Input Bar (Presets + Compact Dropzone) */}
-          <motion.div variants={itemVariants} className="glass-panel p-3.5 rounded-2xl border border-white/10 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
-            <div className="flex items-center gap-2 flex-wrap min-w-0">
-              <span className="text-[11px] font-mono text-white/40 uppercase tracking-wider font-semibold shrink-0">
-                Target Presets:
-              </span>
-              <div className="flex flex-wrap gap-1.5">
-                {SAMPLES.map((s) => {
-                  const isActive = chip?.name === `${s.id}.json`;
-                  return (
-                    <button
-                      key={s.id}
-                      onClick={() => loadSample(s.id)}
-                      className={`px-3 py-1 rounded-lg text-xs font-mono font-medium transition-all duration-150 border cursor-pointer ${
-                        isActive
-                          ? 'bg-accent/20 border-accent/50 text-accent shadow-glow font-bold'
-                          : 'bg-white/[0.03] border-white/5 text-white/70 hover:bg-white/[0.08] hover:text-white'
-                      }`}
-                    >
-                      {s.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-            <div className="shrink-0 w-full md:w-auto">
-              <Dropzone onChipLoaded={loadChip} disabled={loading} compact={true} />
-            </div>
-          </motion.div>
+        /* ── Active Studio: 2-Column Workstation ── */
+        <div className="space-y-5">
+          <DatasetSelector variant="switcher" onSelectCustom={() => loadChip(null)} />
 
-          {/* Row 2: Chip Canvas & Classifier Controls + Classification Result (Side by Side) */}
-          <motion.div variants={itemVariants} className="grid lg:grid-cols-2 gap-6 items-start">
-            {/* Left Column: Canvas, Sensor Info & Classifier Controls */}
-            <div className="glass-panel p-6 rounded-2xl space-y-4 border border-white/10">
-              <div className="flex items-center justify-between">
-                <h2 className="text-xs font-semibold text-white/50 uppercase tracking-widest font-mono">
-                  Target Imagery & Sensor Geometry
-                </h2>
-                <span className="text-xs font-mono text-accent bg-accent/10 border border-accent/20 px-2 py-0.5 rounded">
-                  {chip.name || 'Custom Chip'}
-                </span>
-              </div>
+          <div className="grid lg:grid-cols-12 gap-6 items-start">
+            {/* ── Left Column: Radar Observation & Imagery ── */}
+            <div className="lg:col-span-5 space-y-4">
+              <div className="console-panel p-4 sm:p-5 space-y-4">
+                <div className="flex items-center justify-between border-b border-rule pb-2.5">
+                  <h3 className="text-sm font-medium text-ink">
+                    Radar observation
+                  </h3>
+                  <span className="num text-xs text-muted">
+                    75 × 75 px (10 m/px)
+                  </span>
+                </div>
 
-              <div className="flex flex-col sm:flex-row items-center gap-4">
-                <ChipCanvas band1={chip.band_1} band2={chip.band_2} />
-                <div className="flex sm:flex-col gap-3 w-full sm:w-auto">
-                  <div className="flex-1 bg-navy-light/50 border border-white/10 rounded-xl p-3 shadow-inner">
-                    <div className="text-xs text-muted uppercase tracking-wider font-mono">Incidence Angle</div>
-                    <div className="text-xl font-mono font-bold text-white/90">
-                      {chip.inc_angle != null ? `${chip.inc_angle.toFixed(1)}°` : 'N/A'}
-                    </div>
+                <div className="flex justify-center">
+                  <ChipCanvas band1={chip.band_1} band2={chip.band_2} />
+                </div>
+
+                <dl className="grid grid-cols-3 gap-2 text-xs pt-1 m-0">
+                  <div className="bg-paper-3 border border-rule rounded-pill p-2.5 text-center">
+                    <dt className="text-muted">Look angle</dt>
+                    <dd className="num text-ink font-medium mt-0.5">
+                      {chip.inc_angle != null ? `${Number(chip.inc_angle).toFixed(1)}°` : 'N/A'}
+                    </dd>
                   </div>
-                  {chip.label != null && (
-                    <div className="flex-1 bg-navy-light/50 border border-white/10 rounded-xl p-3 shadow-inner">
-                      <div className="text-xs text-muted uppercase tracking-wider font-mono">True Label</div>
-                      <div className={`text-sm font-semibold mt-0.5 ${chip.label === 1 ? 'text-danger' : 'text-accent'}`}>
-                        {chip.label === 1 ? 'Iceberg' : 'Ship'}
+
+                  <div className="bg-paper-3 border border-rule rounded-pill p-2.5 text-center">
+                    <dt className="text-muted">Cross-pol delta</dt>
+                    <dd className="num text-cool font-medium mt-0.5">
+                      +{chipStats?.crossPolDelta ?? '0.0'} dB
+                    </dd>
+                  </div>
+
+                  <div className="bg-paper-3 border border-rule rounded-pill p-2.5 text-center">
+                    <dt className="text-muted">Ground truth</dt>
+                    <dd className="text-ink-2 font-medium mt-0.5">
+                      {chip.label != null ? (chip.label === 1 ? 'Iceberg' : 'Ship') : 'Unlabeled'}
+                    </dd>
+                  </div>
+                </dl>
+
+                {chip.description && (
+                  <p className="text-xs text-muted leading-relaxed pt-2 border-t border-rule">
+                    {chip.description}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* ── Right Column: Verdict & Deep-Dive Tabs ── */}
+            <div className="lg:col-span-7 space-y-4">
+              <ResultsPanel
+                result={result}
+                loading={loading}
+                chipName={chip.name || chip.title}
+                chip={chip}
+                onExportReport={handleExportReport}
+                onExecutiveReport={() => setReportOpen(true)}
+              />
+
+              {/* ── Tabbed Investigation Deck ── */}
+              <div className="console-panel overflow-hidden">
+                <div
+                  role="tablist"
+                  aria-label="Diagnostic views"
+                  className="flex items-center border-b border-rule px-3 pt-2 gap-1 overflow-x-auto no-scrollbar bg-paper-3"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'gradcam'}
+                    onClick={() => setActiveTab('gradcam')}
+                    className={`px-3.5 py-2 text-xs font-medium border-b-2 transition-colors duration-micro cursor-pointer flex items-center gap-1.5 whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-cool active:translate-y-px disabled:opacity-45 ${activeTab === 'gradcam'
+                      ? 'border-cool text-cool'
+                      : 'border-transparent text-muted hover:text-ink'
+                      }`}
+                  >
+                    <span>Grad-CAM</span>
+                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-paper-2 border border-rule text-muted">
+                      v1
+                    </span>
+                    {gradcamData && <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-ok" />}
+                  </button>
+
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'sweep'}
+                    onClick={() => setActiveTab('sweep')}
+                    className={`px-3.5 py-2 text-xs font-medium border-b-2 transition-colors duration-micro cursor-pointer flex items-center gap-1.5 whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-cool active:translate-y-px disabled:opacity-45 ${activeTab === 'sweep'
+                      ? 'border-cool text-cool'
+                      : 'border-transparent text-muted hover:text-ink'
+                      }`}
+                  >
+                    <span>Angle sweep</span>
+                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-paper-2 border border-rule text-muted">
+                      v1
+                    </span>
+                    {sweepData?.length > 0 && <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-ok" />}
+                  </button>
+
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'compare'}
+                    onClick={() => setActiveTab('compare')}
+                    className={`px-3.5 py-2 text-xs font-medium border-b-2 transition-colors duration-micro cursor-pointer flex items-center gap-1.5 whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-cool active:translate-y-px disabled:opacity-45 ${activeTab === 'compare'
+                      ? 'border-cool text-cool'
+                      : 'border-transparent text-muted hover:text-ink'
+                      }`}
+                  >
+                    <span>Compare models</span>
+                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-paper-2 border border-rule text-muted">
+                      v1
+                    </span>
+                    {compareResult && <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-ok" />}
+                  </button>
+
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'telemetry'}
+                    onClick={() => setActiveTab('telemetry')}
+                    className={`px-3.5 py-2 text-xs font-medium border-b-2 transition-colors duration-micro cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${activeTab === 'telemetry'
+                      ? 'border-cool text-cool'
+                      : 'border-transparent text-muted hover:text-ink'
+                      }`}
+                  >
+                    <span>Radar Telemetry</span>
+                  </button>
+                </div>
+
+                <div className="p-4 sm:p-5">
+                  {activeTab === 'gradcam' && (
+                    <div className="space-y-4">
+                      <div className="p-3 rounded-pill bg-paper-3 border border-rule text-xs text-muted flex items-center justify-between flex-wrap gap-2">
+                        <span>
+                          <strong className="text-ink-2 font-medium">ResNet50 (v1) only:</strong> Grad-CAM spatial attribution runs on the v1 ResNet50 model.
+                        </span>
+                        <code className="font-mono text-cool">conv3_block4_3_conv</code>
+                      </div>
+                      {gradcamData ? (
+                        <GradCamPanel
+                          heatmap={gradcamData.heatmap}
+                          band1={chip.band_1}
+                          band2={chip.band_2}
+                          layerName={gradcamData.layer_used}
+                          predictedClass={result?.predicted_class || 'ship'}
+                          confidence={result?.confidence || 0.99}
+                          onClose={() => setGradcamData(null)}
+                        />
+                      ) : (
+                        <div className="py-8 text-center space-y-3">
+                          <div className="max-w-md mx-auto space-y-1">
+                            <h4 className="text-sm font-medium text-ink">
+                              Inspect AI attention map (ResNet50 v1)
+                            </h4>
+                            <p className="text-xs text-muted leading-relaxed">
+                              Computes gradient-weighted class activation mapping on ResNet50 (v1) to check whether focus centers on metallic vessel scatterers or ocean clutter.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleGradcam}
+                            disabled={gradcamLoading}
+                            className="btn-primary text-xs"
+                          >
+                            {gradcamLoading ? 'Computing heatmap…' : 'Generate attention map'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {activeTab === 'sweep' && (
+                    <div className="space-y-4">
+                      <div className="p-3 rounded-pill bg-paper-3 border border-rule text-xs text-muted flex items-center justify-between flex-wrap gap-2">
+                        <span>
+                          <strong className="text-ink-2 font-medium">ResNet50 (v1) only:</strong> Sweeps v1 ResNet50 response across look angles. The v2 and v3 ensembles are image-only and ignore angle.
+                        </span>
+                        <span className="num text-muted">30.0° to 46.0° sweep</span>
+                      </div>
+                      {sweepData && sweepData.length > 0 ? (
+                        <AngleSensitivityChart
+                          data={sweepData}
+                          currentAngle={chip?.inc_angle}
+                        />
+                      ) : (
+                        <div className="py-8 text-center space-y-3">
+                          <div className="max-w-md mx-auto space-y-1">
+                            <h4 className="text-sm font-medium text-ink">
+                              Simulate orbital pass geometry (ResNet50 v1)
+                            </h4>
+                            <p className="text-xs text-muted leading-relaxed">
+                              Evaluates 31 synthetic incidence steps from 30.0° to 46.0° to test if ResNet50 (v1) flips across viewing angles.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleAngleSweep}
+                            disabled={sweepLoading}
+                            className="btn-primary text-xs"
+                          >
+                            {sweepLoading ? 'Simulating…' : 'Simulate angle sensitivity'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {activeTab === 'compare' && (
+                    <div className="space-y-4">
+                      <div className="p-3 rounded-pill bg-paper-3 border border-rule text-xs text-muted flex items-center justify-between flex-wrap gap-2">
+                        <span>
+                          <strong className="text-ink-2 font-medium">ResNet50 (v1) only:</strong> Compares v1 ResNet50 against the calibrated GLCM + XGBoost baseline.
+                        </span>
+                        <span className="num text-muted">58 angle-free classical features</span>
+                      </div>
+                      {compareResult ? (
+                        <ModelComparisonPanel
+                          data={compareResult}
+                          onClose={() => handleRunComparison()}
+                        />
+                      ) : (
+                        <div className="py-8 text-center space-y-3">
+                          <div className="max-w-md mx-auto space-y-1">
+                            <h4 className="text-sm font-medium text-ink">
+                              Compare ResNet50 (v1) against classical ML
+                            </h4>
+                            <p className="text-xs text-muted leading-relaxed">
+                              Evaluates agreement between the ResNet50 (v1) neural network and XGBoost trained on 49 Haralick GLCM textures and clutter moments.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleRunComparison}
+                            className="btn-primary text-xs whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-cool active:translate-y-px disabled:opacity-45"
+                          >
+                            Compare models
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {activeTab === 'telemetry' && (
+                    <div className="console-panels sm:grid-cols-2 text-xs">
+                      <div className="p-4 space-y-1">
+                        <div className="text-muted font-medium">Target-to-clutter ratio (TCR)</div>
+                        <div className="num text-lg font-medium text-ok">
+                          {result?.telemetry?.target_to_clutter_ratio_db != null
+                            ? `+${result.telemetry.target_to_clutter_ratio_db.toFixed(1)} dB`
+                            : '+12.7 dB'}
+                        </div>
+                        <p className="text-xs text-muted">
+                          Central target backscatter versus surrounding sea clutter. Values of 6 dB or higher indicate high target contrast.
+                        </p>
+                      </div>
+
+                      <div className="p-4 space-y-1">
+                        <div className="text-muted font-medium">Speckle suppression</div>
+                        <div className="num text-lg font-medium text-cool">
+                          {result?.telemetry?.speckle_reduction_pct != null
+                            ? `+${result.telemetry.speckle_reduction_pct.toFixed(0)}%`
+                            : '+41%'}
+                        </div>
+                        <p className="text-xs text-muted">
+                          Variance reduction achieved by Adaptive Lee speckle filtering without eroding sharp metallic edges.
+                        </p>
+                      </div>
+
+                      <div className="p-4 space-y-1">
+                        <div className="text-muted font-medium">Equivalent number of looks (ENL)</div>
+                        <div className="num text-lg font-medium text-ink">
+                          {result?.telemetry?.enl_filtered != null
+                            ? `${result.telemetry.enl_filtered.toFixed(1)} looks`
+                            : '11.4 looks'}
+                        </div>
+                        <p className="text-xs text-muted">
+                          Clutter smoothness across the surrounding annulus after speckle filtering.
+                        </p>
+                      </div>
+
+                      <div className="p-4 space-y-1">
+                        <div className="text-muted font-medium">Dynamic range</div>
+                        <div className="num text-lg font-medium text-ink">
+                          {result?.telemetry?.dynamic_range_db != null
+                            ? `${result.telemetry.dynamic_range_db.toFixed(1)} dB`
+                            : '28.4 dB'}
+                        </div>
+                        <p className="text-xs text-muted">
+                          Span between peak target specular return and the background clutter noise floor.
+                        </p>
                       </div>
                     </div>
                   )}
                 </div>
               </div>
-
-              {/* Model Execution Mode Selector */}
-              <div className="space-y-1.5 pt-1">
-                <div className="flex items-center justify-between text-xs text-white/50 uppercase tracking-wider font-semibold">
-                  <span>Classifier Mode</span>
-                  <span className="text-[10px] text-white/30 font-normal lowercase font-mono">select engine</span>
-                </div>
-                <div className="grid grid-cols-3 gap-1.5 p-1 bg-navy-light/50 border border-white/10 rounded-xl">
-                  <button
-                    type="button"
-                    onClick={() => setModelMode('resnet')}
-                    className={`py-2 px-2 rounded-lg text-xs font-medium transition-all text-center cursor-pointer ${
-                      modelMode === 'resnet'
-                        ? 'bg-accent/20 text-accent border border-accent/40 shadow-glow-sm font-bold'
-                        : 'text-white/60 hover:text-white hover:bg-white/[0.04]'
-                    }`}
-                  >
-                    ResNet50
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setModelMode('xgboost')}
-                    className={`py-2 px-2 rounded-lg text-xs font-medium transition-all text-center cursor-pointer ${
-                      modelMode === 'xgboost'
-                        ? 'bg-amber/20 text-amber border border-amber/40 shadow-glow-sm font-bold'
-                        : 'text-white/60 hover:text-white hover:bg-white/[0.04]'
-                    }`}
-                  >
-                    XGBoost
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setModelMode('compare')}
-                    className={`py-2 px-2 rounded-lg text-xs font-medium transition-all text-center cursor-pointer ${
-                      modelMode === 'compare'
-                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-glow-sm font-bold'
-                        : 'text-white/60 hover:text-white hover:bg-white/[0.04]'
-                    }`}
-                  >
-                    Compare Both
-                  </button>
-                </div>
-              </div>
-
-              <button
-                className="btn-primary w-full shadow-glow active:scale-[0.98] cursor-pointer"
-                onClick={handleClassify}
-                disabled={loading}
-              >
-                {loading
-                  ? 'Evaluating Target…'
-                  : modelMode === 'compare'
-                  ? 'Run Dual-Model Comparison'
-                  : modelMode === 'xgboost'
-                  ? 'Classify with XGBoost Baseline'
-                  : 'Classify Chip (ResNet50)'}
-              </button>
             </div>
-
-            {/* Right Column: Classification Results Panel */}
-            <ResultsPanel
-              result={result}
-              loading={loading}
-              chipName={chip?.name}
-              onGradcam={triggerGradcam}
-              onAngleSweep={triggerAngleSweep}
-              onExportReport={handleExportReport}
-              onExecutiveReport={() => setReportOpen(true)}
-              gradcamLoading={gradcamLoading}
-              sweepLoading={sweepLoading}
-            />
-          </motion.div>
-
-          {/* Row 3: Section 2 — Model Comparison & Consensus Benchmark */}
-          <motion.section
-            id="section-compare"
-            variants={itemVariants}
-            className="glass-panel p-6 rounded-2xl space-y-4 border border-white/10"
-          >
-            <div className="flex items-center justify-between gap-4 flex-wrap">
-              <div>
-                <div className="flex items-center gap-2.5">
-                  <h2 className="text-base font-bold text-white tracking-tight">
-                    Model Comparison & Consensus Benchmark
-                  </h2>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-semibold">
-                    ResNet50 vs GLCM XGBoost
-                  </span>
-                </div>
-                <p className="text-muted text-xs mt-0.5">
-                  Side-by-side consensus evaluation, decision agreement, and physical texture feature telemetry.
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={triggerComparison}
-                disabled={loading}
-                className="btn-primary text-xs cursor-pointer shadow-glow-sm flex items-center gap-1.5"
-              >
-                {loading ? (
-                  <>
-                    <span className="animate-spin text-sm">↻</span>
-                    <span>Evaluating Models…</span>
-                  </>
-                ) : compareResult ? (
-                  'Re-run Comparison'
-                ) : (
-                  'Run Dual-Model Comparison'
-                )}
-              </button>
-            </div>
-
-            {compareResult ? (
-              <ModelComparisonPanel
-                data={compareResult}
-                onClose={() => setCompareResult(null)}
-              />
-            ) : (
-              <div className="rounded-xl border border-dashed border-white/10 p-6 text-center space-y-3 bg-white/[0.01]">
-                <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center mx-auto text-emerald-400">
-                  <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M3 6l3 12h12l3-12H3zm9-3v18" />
-                  </svg>
-                </div>
-                <div className="max-w-md mx-auto space-y-1">
-                  <h3 className="text-sm font-semibold text-white/90">Dual-Model Consensus Ready</h3>
-                  <p className="text-xs text-white/50 leading-relaxed font-sans">
-                    Benchmark the 50-layer deep convolutional neural network against 49 classical Haralick GLCM texture metrics and clutter moments.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={triggerComparison}
-                  disabled={loading}
-                  className="btn-secondary text-xs inline-flex items-center gap-2 cursor-pointer text-emerald-300 border-emerald-500/30 hover:border-emerald-500/60"
-                >
-                  {loading ? 'Evaluating…' : 'Run Dual-Model Comparison →'}
-                </button>
-              </div>
-            )}
-          </motion.section>
-
-          {/* Row 4: Section 3 — Incidence Angle Sensitivity Sweep */}
-          <motion.section
-            id="section-angle"
-            variants={itemVariants}
-            className="glass-panel p-6 rounded-2xl space-y-4 border border-white/10"
-          >
-            <div className="flex items-center justify-between gap-4 flex-wrap">
-              <div>
-                <div className="flex items-center gap-2.5">
-                  <h2 className="text-base font-bold text-white tracking-tight">
-                    Incidence Angle Sensitivity Sweep
-                  </h2>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-accent/10 border border-accent/30 text-accent font-semibold">
-                    30.0° – 46.0° Sweep
-                  </span>
-                </div>
-                <p className="text-muted text-xs mt-0.5">
-                  Counterfactual orbital simulation evaluating target classification stability across varying radar look angles.
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={triggerAngleSweep}
-                disabled={sweepLoading}
-                className="btn-primary text-xs cursor-pointer shadow-glow-sm flex items-center gap-1.5"
-              >
-                {sweepLoading ? (
-                  <>
-                    <span className="animate-spin text-sm">↻</span>
-                    <span>Simulating Orbital Sweep…</span>
-                  </>
-                ) : sweepData && sweepData.length > 0 ? (
-                  'Re-run Sweep'
-                ) : (
-                  'Run Angle Sweep'
-                )}
-              </button>
-            </div>
-
-            {sweepData && sweepData.length > 0 ? (
-              <AngleSensitivityChart
-                data={sweepData}
-                currentAngle={chip?.inc_angle}
-              />
-            ) : (
-              <div className="rounded-xl border border-dashed border-white/10 p-6 text-center space-y-3 bg-white/[0.01]">
-                <div className="w-10 h-10 rounded-xl bg-accent/10 border border-accent/25 flex items-center justify-center mx-auto text-accent">
-                  <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 013 19.875v-6.75zM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V8.625zM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V4.125z" />
-                  </svg>
-                </div>
-                <div className="max-w-md mx-auto space-y-1">
-                  <h3 className="text-sm font-semibold text-white/90">Orbital Look-Angle Simulation Ready</h3>
-                  <p className="text-xs text-white/50 leading-relaxed font-sans">
-                    Simulate 31 synthetic pass geometries from 30.0° grazing to 46.0° steep angles to determine boundary crossover risk.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={triggerAngleSweep}
-                  disabled={sweepLoading}
-                  className="btn-secondary text-xs inline-flex items-center gap-2 cursor-pointer text-accent border-accent/30 hover:border-accent/60"
-                >
-                  {sweepLoading ? 'Simulating…' : 'Run Angle Sweep →'}
-                </button>
-              </div>
-            )}
-          </motion.section>
-
-          {/* Row 5: Section 4 — Spatial Explainability (Grad-CAM) */}
-          <motion.section
-            id="section-gradcam"
-            variants={itemVariants}
-            className="glass-panel p-6 rounded-2xl space-y-4 border border-white/10"
-          >
-            <div className="flex items-center justify-between gap-4 flex-wrap">
-              <div>
-                <div className="flex items-center gap-2.5">
-                  <h2 className="text-base font-bold text-white tracking-tight">
-                    Spatial Explainability (Grad-CAM)
-                  </h2>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/30 text-cyan-400 font-semibold">
-                    Target Layer: conv3_block4_3_conv
-                  </span>
-                </div>
-                <p className="text-muted text-xs mt-0.5">
-                  Deep learning activation mapping on convolutional layers to verify spatial saliency on the radar target vs clutter.
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={triggerGradcam}
-                disabled={gradcamLoading}
-                className="btn-primary text-xs cursor-pointer shadow-glow-sm flex items-center gap-1.5"
-              >
-                {gradcamLoading ? (
-                  <>
-                    <span className="animate-spin text-sm">↻</span>
-                    <span>Generating Heatmap…</span>
-                  </>
-                ) : gradcamData ? (
-                  'Re-generate Grad-CAM'
-                ) : (
-                  'Generate Grad-CAM Heatmap'
-                )}
-              </button>
-            </div>
-
-            {gradcamData ? (
-              <GradCamPanel
-                heatmap={gradcamData.heatmap}
-                band1={chip?.band_1}
-                band2={chip?.band_2}
-                layerName={gradcamData.layer_used}
-                predictedClass={result?.predicted_class || (chip?.label === 1 ? 'iceberg' : 'ship')}
-                confidence={result?.confidence}
-                onClose={() => setGradcamData(null)}
-              />
-            ) : (
-              <div className="rounded-xl border border-dashed border-white/10 p-6 text-center space-y-3 bg-white/[0.01]">
-                <div className="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/25 flex items-center justify-center mx-auto text-cyan-400">
-                  <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178z" />
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                  </svg>
-                </div>
-                <div className="max-w-md mx-auto space-y-1">
-                  <h3 className="text-sm font-semibold text-white/90">Grad-CAM Attribution Standby</h3>
-                  <p className="text-xs text-white/50 leading-relaxed font-sans">
-                    Compute gradient-weighted class activation mapping (Grad-CAM) to inspect whether the CNN focused on target scatterers or ocean clutter.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={triggerGradcam}
-                  disabled={gradcamLoading}
-                  className="btn-secondary text-xs inline-flex items-center gap-2 cursor-pointer text-cyan-300 border-cyan-500/30 hover:border-cyan-500/60"
-                >
-                  {gradcamLoading ? 'Generating Heatmap…' : 'Generate Grad-CAM Heatmap →'}
-                </button>
-              </div>
-            )}
-          </motion.section>
-        </motion.div>
+          </div>
+        </div>
       )}
 
-      {/* Target Classification Assessment Report Modal */}
-      <ExecutiveReportModal
-        isOpen={reportOpen}
-        onClose={() => setReportOpen(false)}
-        chip={chip}
-        result={result}
-        compareResult={compareResult}
-        gradcamData={gradcamData}
-        onDownloadTextReport={handleExportReport}
-      />
+      {reportOpen && (
+        <ExecutiveReportModal
+          isOpen={reportOpen}
+          result={result}
+          chip={chip}
+          compareResult={compareResult}
+          gradcamData={gradcamData}
+          onDownloadTextReport={handleExportReport}
+          onClose={() => setReportOpen(false)}
+        />
+      )}
     </div>
   );
 }

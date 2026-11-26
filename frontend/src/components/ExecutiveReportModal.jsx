@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { getModelMeta, getReviewThreshold, getVoteModelMeta } from '../data/models';
 
 /**
  * Normalizes an array of numbers to [0, 255] using 2nd and 98th percentiles.
@@ -18,8 +19,8 @@ function normalizeToUint8(data) {
 }
 
 /**
- * ExecutiveReportModal renders a standardized maritime target classification
- * assessment report with false-color SAR imagery, sensor telemetry, and print styling.
+ * ExecutiveReportModal renders a maritime target classification assessment report
+ * with false-color SAR imagery, sensor telemetry, and print styling.
  */
 export default function ExecutiveReportModal({
   isOpen,
@@ -30,10 +31,10 @@ export default function ExecutiveReportModal({
   gradcamData,
   onDownloadTextReport,
 }) {
+  const shouldReduceMotion = useReducedMotion();
   const canvasRef = useRef(null);
   const camCanvasRef = useRef(null);
 
-  // Close on Escape key
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') onClose();
@@ -44,7 +45,6 @@ export default function ExecutiveReportModal({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  // Render false-color SAR composite on canvas
   useEffect(() => {
     if (!isOpen || !chip || !canvasRef.current) return;
     const canvas = canvasRef.current;
@@ -56,10 +56,7 @@ export default function ExecutiveReportModal({
 
     const rNorm = normalizeToUint8(chip.band_1);
     const gNorm = normalizeToUint8(chip.band_2);
-    const bNorm = chip.band_1.flat().map((v1, idx) => {
-      const v2 = chip.band_2.flat()[idx];
-      return Math.round(((rNorm[idx] + gNorm[idx]) / 2));
-    });
+    const bNorm = chip.band_1.flat().map((_, idx) => Math.round((rNorm[idx] + gNorm[idx]) / 2));
 
     const imgData = ctx.createImageData(width, height);
     for (let i = 0; i < 75 * 75; i++) {
@@ -72,7 +69,6 @@ export default function ExecutiveReportModal({
     ctx.putImageData(imgData, 0, 0);
   }, [isOpen, chip]);
 
-  // Render Grad-CAM heatmap on canvas if available
   useEffect(() => {
     if (!isOpen || !gradcamData?.heatmap || !camCanvasRef.current) return;
     const canvas = camCanvasRef.current;
@@ -86,7 +82,6 @@ export default function ExecutiveReportModal({
       for (let x = 0; x < 75; x++) {
         const val = heatmap[y]?.[x] ?? 0;
         const pIdx = (y * 75 + x) * 4;
-        // Jet colormap approximation
         let r = 0, g = 0, b = 0;
         if (val < 0.25) {
           b = Math.round(val * 4 * 255);
@@ -113,6 +108,9 @@ export default function ExecutiveReportModal({
   if (!isOpen) return null;
 
   const isIceberg = result?.predicted_class === 'iceberg';
+  const modelMeta = getModelMeta(result?.model_version, 'v1');
+  const isEnsemble = modelMeta.hasEnsembleVotes;
+  const activeModelName = modelMeta.fullName;
   const confidencePct = ((result?.confidence ?? 0) * 100).toFixed(1);
   const probIcebergPct = ((result?.probability_iceberg ?? 0) * 100).toFixed(2);
   const telemetry = result?.telemetry || compareResult?.telemetry;
@@ -125,86 +123,82 @@ export default function ExecutiveReportModal({
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md overflow-y-auto print:p-0 print:bg-white print:static print:inset-auto">
-        {/* Backdrop dismiss */}
-        <div className="fixed inset-0 print:hidden" onClick={onClose} />
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-overlay overflow-y-auto print:p-0 print:bg-white print:static print:inset-auto">
+        <div className="fixed inset-0 print:hidden" onClick={onClose} aria-hidden="true" />
 
         <motion.div
-          initial={{ opacity: 0, scale: 0.95, y: 16 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.95, y: 16 }}
-          transition={{ duration: 0.2 }}
-          className="relative z-10 w-full max-w-4xl max-h-[92vh] overflow-y-auto bg-slate-900 border border-white/15 rounded-2xl shadow-2xl p-6 md:p-8 space-y-6 text-slate-200 print:bg-white print:text-black print:border-none print:shadow-none print:max-h-none print:p-2 print:space-y-4 print:text-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Target classification report"
+          initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 10 }}
+          transition={{ duration: shouldReduceMotion ? 0 : 0.18 }}
+          className="relative z-10 w-full max-w-4xl max-h-[92vh] overflow-y-auto bg-paper-2 border border-rule-2 rounded-md p-6 md:p-8 space-y-6 text-ink print:bg-white print:text-black print:border-none print:shadow-none print:max-h-none print:p-2 print:space-y-4 print:text-xs"
         >
-          {/* Print/Action Bar Header (hidden in print) */}
-          <div className="flex items-center justify-between border-b border-white/10 pb-4 print:hidden">
-            <div className="flex items-center gap-2 text-xs font-mono text-cyan-400 font-semibold tracking-wider uppercase">
-              <span className="inline-block w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
-              Target Classification Report
+          <div className="flex items-center justify-between border-b border-rule pb-4 print:hidden">
+            <div className="text-xs text-cool font-medium">
+              Target classification report
             </div>
             <div className="flex items-center gap-2">
               {onDownloadTextReport && (
                 <button
                   type="button"
                   onClick={onDownloadTextReport}
-                  className="px-3 py-1.5 text-xs bg-white/5 hover:bg-white/10 border border-white/10 rounded-lg text-white/80 transition-colors"
+                  className="btn-secondary text-xs px-3 py-1.5 whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-cool active:translate-y-px disabled:opacity-45"
                 >
-                  Raw Log (.txt)
+                  Raw log (.txt)
                 </button>
               )}
               <button
                 type="button"
                 onClick={handlePrint}
-                className="px-3.5 py-1.5 text-xs bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold rounded-lg shadow-glow flex items-center gap-1.5 transition-colors"
+                className="btn-primary text-xs px-3.5 py-1.5 whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-cool active:translate-y-px disabled:opacity-45"
               >
-                <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
                   <path strokeLinecap="round" strokeLinejoin="round" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4H7v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
                 </svg>
-                Print / Save PDF
+                <span>Print / Save PDF</span>
               </button>
               <button
                 type="button"
                 onClick={onClose}
-                className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-white/10 transition-colors"
+                aria-label="Close report"
+                className="p-1.5 text-muted hover:text-ink rounded-md hover:bg-paper-3 border border-transparent hover:border-rule transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-cool active:translate-y-px"
                 title="Close"
               >
-                <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                 </svg>
               </button>
             </div>
           </div>
 
-          {/* Report Document Banner */}
-          <div className="border-b-2 border-cyan-500/50 pb-4 print:border-black">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="border-b border-rule-2 pb-4 print:border-black">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
               <div>
-                <span className="text-[10px] font-mono tracking-widest uppercase text-cyan-400 font-bold bg-cyan-950/60 border border-cyan-500/40 px-2 py-0.5 rounded print:border-black print:text-black print:bg-transparent">
-                  STANDARDIZED ATR ASSESSMENT REPORT
-                </span>
-                <h1 className="text-xl md:text-2xl font-bold tracking-tight text-white mt-1.5 print:text-black">
-                  TARGET CLASSIFICATION REPORT
+                <h1 className="text-xl md:text-2xl font-semibold text-ink print:text-black">
+                  Target Classification Report
                 </h1>
-                <p className="text-xs text-slate-400 print:text-slate-600">
-                  Automated Dual-Polarimetric (HH+HV) C-Band Radar Verification & Assessment
+                <p className="text-xs text-muted mt-1 print:text-black">
+                  Automated Dual-Polarimetric (HH+HV) C-Band Radar Verification and Assessment
                 </p>
               </div>
-              <div className="text-right font-mono text-xs text-slate-400 print:text-black">
-                <div className="font-bold text-slate-200 print:text-black">{reportId}</div>
+              <div className="sm:text-right font-mono text-xs text-muted print:text-black space-y-0.5">
+                <div className="font-semibold text-ink print:text-black">{reportId}</div>
                 <div>{timestamp}</div>
-                <div className="text-[10px] text-slate-500 print:text-slate-600">Sensor: Sentinel-1 IW (C-Band)</div>
+                <div className="text-cool print:text-black">Active model: {modelMeta.pillLabel}</div>
+                <div className="text-muted print:text-black">Sensor: Sentinel-1 IW (C-Band)</div>
               </div>
             </div>
           </div>
 
-          {/* Imagery & Verification Section */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 print:grid-cols-3 print:gap-3">
-            {/* Image Col 1: False-Color Composite */}
-            <div className="bg-slate-950/70 border border-white/10 rounded-xl p-3 flex flex-col items-center justify-center print:border-black print:bg-slate-50">
-              <span className="text-[11px] font-mono font-semibold uppercase text-slate-400 mb-2 print:text-black">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 print:grid-cols-3 print:gap-3">
+            <div className="bg-paper-3 border border-rule rounded-md p-3 flex flex-col items-center justify-center print:border-black print:bg-white">
+              <span className="text-xs font-mono text-muted mb-2 print:text-black">
                 SAR False-Color Composite (HH/HV/Ratio)
               </span>
-              <div className="w-[180px] h-[180px] border border-white/20 rounded-lg overflow-hidden relative shadow-inner print:border-black">
+              <div className="w-[180px] h-[180px] border border-rule-2 rounded-md overflow-hidden relative print:border-black">
                 <canvas
                   ref={canvasRef}
                   role="img"
@@ -212,21 +206,20 @@ export default function ExecutiveReportModal({
                   className="w-full h-full"
                   style={{ imageRendering: 'pixelated' }}
                 />
-                <span className="absolute bottom-1 right-1 bg-black/70 font-mono text-[9px] px-1 py-0.5 rounded text-white/70">
-                  75x75 px (750x750m)
+                <span className="absolute bottom-1 right-1 bg-paper/85 font-mono text-[11px] px-1.5 py-0.5 rounded text-ink border border-rule">
+                  75x75 px
                 </span>
               </div>
-              <div className="mt-2 text-center text-[10px] text-slate-400 font-mono print:text-slate-600">
-                10m/pixel spatial resolution
+              <div className="mt-2 text-center text-xs text-muted print:text-black">
+                <span className="num">10 m</span>/pixel nominal spacing
               </div>
             </div>
 
-            {/* Image Col 2: Grad-CAM Explainability (or true chip) */}
-            <div className="bg-slate-950/70 border border-white/10 rounded-xl p-3 flex flex-col items-center justify-center print:border-black print:bg-slate-50">
-              <span className="text-[11px] font-mono font-semibold uppercase text-slate-400 mb-2 print:text-black">
+            <div className="bg-paper-3 border border-rule rounded-md p-3 flex flex-col items-center justify-center print:border-black print:bg-white">
+              <span className="text-xs font-medium text-muted mb-2 print:text-black">
                 Spatial Attention (Grad-CAM)
               </span>
-              <div className="w-[180px] h-[180px] border border-white/20 rounded-lg overflow-hidden relative shadow-inner bg-slate-900 print:border-black flex items-center justify-center">
+              <div className="w-[180px] h-[180px] border border-rule-2 rounded-md overflow-hidden relative bg-paper print:border-black flex items-center justify-center">
                 {gradcamData?.heatmap ? (
                   <canvas
                     ref={camCanvasRef}
@@ -236,75 +229,118 @@ export default function ExecutiveReportModal({
                     style={{ imageRendering: 'pixelated' }}
                   />
                 ) : (
-
-                  <div className="p-3 text-center text-xs text-slate-500 font-mono print:text-slate-700">
+                  <div className="p-3 text-center text-xs text-muted print:text-black">
                     Grad-CAM activation not generated for this session
                   </div>
                 )}
                 {gradcamData?.layer_used && (
-                  <span className="absolute bottom-1 right-1 bg-black/70 font-mono text-[9px] px-1 py-0.5 rounded text-cyan-300">
+                  <span className="absolute bottom-1 right-1 bg-paper/85 font-mono text-[11px] px-1.5 py-0.5 rounded text-cool border border-rule">
                     {gradcamData.layer_used}
                   </span>
                 )}
               </div>
-              <div className="mt-2 text-center text-[10px] text-slate-400 font-mono print:text-slate-600">
+              <div className="mt-2 text-center text-xs text-muted print:text-black">
                 Feature layer salience footprint
               </div>
             </div>
 
-            {/* Col 3: Verdict & Metrics Summary */}
-            <div className="bg-slate-950/70 border border-white/10 rounded-xl p-4 flex flex-col justify-between space-y-4 print:border-black print:bg-slate-50">
+            <div className="bg-paper-3 border border-rule rounded-md p-4 flex flex-col justify-between space-y-3 print:border-black print:bg-white">
               <div>
-                <span className="text-[11px] font-mono font-semibold uppercase text-slate-400 print:text-black">
-                  Target Classification
+                <span className="text-xs text-muted print:text-black">
+                  Target classification
                 </span>
-                <div className="mt-1 flex items-center gap-2">
+                <div className="mt-1.5 flex items-center gap-2 flex-wrap">
                   <span
-                    className={`inline-block px-3 py-1 rounded-lg text-base font-extrabold uppercase tracking-wide ${
-                      isIceberg
-                        ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40 print:text-rose-700 print:border-rose-700'
-                        : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 print:text-cyan-800 print:border-cyan-800'
-                    }`}
+                    className={`inline-block px-3 py-1 rounded-md text-base font-semibold border ${isIceberg
+                      ? 'bg-accent-soft text-accent border-accent/40 print:text-black print:border-black'
+                      : 'bg-cool-soft text-cool border-cool/40 print:text-black print:border-black'
+                      }`}
                   >
-                    {result?.predicted_class || 'UNKNOWN'}
+                    {result?.predicted_class === 'iceberg'
+                      ? 'Iceberg'
+                      : result?.predicted_class === 'ship'
+                        ? 'Ship'
+                        : 'Unknown'}
                   </span>
-                  <span className="font-mono text-xs text-slate-300 print:text-slate-700">
+                  <span className="num text-xs text-ink-2 print:text-black">
                     ({confidencePct}% conf)
                   </span>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 text-xs font-mono">
-                <div className="bg-white/[0.03] p-2 rounded border border-white/5 print:border-slate-300">
-                  <span className="text-slate-400 text-[10px] block">P(Iceberg)</span>
-                  <span className="font-bold text-white print:text-black">{probIcebergPct}%</span>
-                </div>
-                <div className="bg-white/[0.03] p-2 rounded border border-white/5 print:border-slate-300">
-                  <span className="text-slate-400 text-[10px] block">Incidence Angle</span>
-                  <span className="font-bold text-white print:text-black">
-                    {chip?.inc_angle != null ? `${chip.inc_angle.toFixed(1)}°` : 'N/A'}
+                  <span className="text-xs px-2 py-0.5 rounded bg-paper-2 text-ink-2 border border-rule print:border-black print:text-black">
+                    {modelMeta.pillLabel}
                   </span>
                 </div>
-                <div className="bg-white/[0.03] p-2 rounded border border-white/5 print:border-slate-300">
-                  <span className="text-slate-400 text-[10px] block">Target SNR</span>
-                  <span className="font-bold text-cyan-300 print:text-black">
+
+                {result?.needs_review != null && (
+                  <div className={`mt-2.5 p-2.5 rounded-md text-xs border ${result.needs_review
+                    ? 'bg-accent-soft border-accent/40 text-accent print:text-black print:border-black'
+                    : 'bg-ok-soft border-ok/40 text-ok print:text-black print:border-black'
+                    }`}>
+                    <div className="font-semibold">
+                      {result.needs_review ? 'Needs human review' : 'Accepted (no review needed)'}
+                    </div>
+                    <div className="text-xs text-ink-2 mt-0.5 print:text-black">
+                      Review threshold: <span className="num">{getReviewThreshold(result, result?.model_version)}</span>, {result.needs_review ? 'confidence below threshold' : 'confidence meets threshold'}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {result?.models && (
+                <div className="text-xs font-mono border-t border-rule pt-2 print:border-black">
+                  <span className="text-muted block mb-1 print:text-black">
+                    Ensemble votes (v2):
+                  </span>
+                  <div className="grid grid-cols-2 gap-2 text-ink-2 print:text-black">
+                    {Object.entries(result.models).map(([name, m]) => {
+                      const vm = getVoteModelMeta(name);
+                      return (
+                        <div key={name} className="p-2 bg-paper-2 rounded border border-rule print:border-black">
+                          <span className="text-xs text-muted block print:text-black">{vm.shortLabel}</span>
+                          <span className="num font-semibold text-ink print:text-black">{(m?.probability_iceberg * 100).toFixed(1)}%</span>
+                          <span className="text-[11px] text-muted block print:text-black">raw: {(m?.raw_tta_probability * 100).toFixed(1)}%</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2 text-xs font-mono">
+                <div className="bg-paper-2 p-2 rounded border border-rule print:border-black">
+                  <span className="text-muted block print:text-black">P(Iceberg)</span>
+                  <span className="num font-semibold text-ink print:text-black">{probIcebergPct}%</span>
+                </div>
+                <div className="bg-paper-2 p-2 rounded border border-rule print:border-black">
+                  <span className="text-muted block print:text-black">Incidence angle</span>
+                  <span className="num font-semibold text-ink print:text-black">
+                    {chip?.inc_angle != null ? `${chip.inc_angle.toFixed(1)}°` : 'N/A'}
+                  </span>
+                  {isEnsemble && (
+                    <span className="text-[11px] text-muted block print:text-black">
+                      ignored by {modelMeta.shortLabel}
+                    </span>
+                  )}
+                </div>
+                <div className="bg-paper-2 p-2 rounded border border-rule print:border-black">
+                  <span className="text-muted block print:text-black">Target SNR</span>
+                  <span className="num font-semibold text-cool print:text-black">
                     {telemetry?.target_to_clutter_ratio_db != null
                       ? `${telemetry.target_to_clutter_ratio_db >= 0 ? '+' : ''}${telemetry.target_to_clutter_ratio_db.toFixed(1)} dB`
                       : 'N/A'}
                   </span>
                 </div>
-                <div className="bg-white/[0.03] p-2 rounded border border-white/5 print:border-slate-300">
-                  <span className="text-slate-400 text-[10px] block">True Ground Truth</span>
-                  <span className="font-bold text-white print:text-black">
+                <div className="bg-paper-2 p-2 rounded border border-rule print:border-black">
+                  <span className="text-muted block print:text-black">Ground truth</span>
+                  <span className="font-semibold text-ink print:text-black">
                     {chip?.label === 1 ? 'Iceberg (1)' : chip?.label === 0 ? 'Ship (0)' : 'Unlabeled'}
                   </span>
                 </div>
               </div>
 
               {compareResult && (
-                <div className="text-[11px] font-mono border-t border-white/10 pt-2 print:border-slate-300">
-                  <span className="text-slate-400 text-[10px] block">Dual-Model Consensus:</span>
-                  <div className="flex justify-between text-slate-300 print:text-black mt-0.5">
+                <div className="text-xs border-t border-rule pt-2 print:border-black">
+                  <span className="text-muted block print:text-black">Dual-model comparison:</span>
+                  <div className="flex justify-between text-ink-2 print:text-black mt-0.5">
                     <span>ResNet50: {compareResult.resnet.predicted_class}</span>
                     <span>XGBoost: {compareResult.xgboost.predicted_class}</span>
                   </div>
@@ -313,88 +349,85 @@ export default function ExecutiveReportModal({
             </div>
           </div>
 
-          {/* Radiometric Sensor Telemetry Matrix */}
-          <div className="bg-slate-950/70 border border-white/10 rounded-xl p-4 print:border-black print:bg-slate-50">
-            <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-300 mb-2 flex items-center gap-2 print:text-black">
-              <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4 text-cyan-400 print:text-black" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <div className="bg-paper-3 border border-rule rounded-md p-4 print:border-black print:bg-white">
+            <h3 className="text-xs font-semibold text-ink mb-2 flex items-center gap-2 print:text-black">
+              <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4 text-cool print:text-black" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z" />
               </svg>
-              Radiometric Signal Analysis & Quality Audit
+              Radiometric Signal Analysis and Quality Audit
             </h3>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono">
-              <div className="p-2 rounded bg-white/[0.02] border border-white/5 print:border-slate-300">
-                <span className="text-slate-400 text-[10px] block">Speckle Suppr.</span>
-                <span className="font-semibold text-slate-200 print:text-black">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="p-2 rounded bg-paper-2 border border-rule print:border-black">
+                <span className="text-muted block print:text-black">Speckle supp.</span>
+                <span className="num font-semibold text-ink print:text-black">
                   {telemetry?.speckle_reduction_pct != null
                     ? `+${telemetry.speckle_reduction_pct.toFixed(1)}%`
                     : 'N/A'}
                 </span>
               </div>
-              <div className="p-2 rounded bg-white/[0.02] border border-white/5 print:border-slate-300">
-                <span className="text-slate-400 text-[10px] block">Filtered ENL</span>
-                <span className="font-semibold text-slate-200 print:text-black">
+              <div className="p-2 rounded bg-paper-2 border border-rule print:border-black">
+                <span className="text-muted block print:text-black">Filtered ENL</span>
+                <span className="num font-semibold text-ink print:text-black">
                   {telemetry?.enl_filtered != null ? `${telemetry.enl_filtered.toFixed(2)} looks` : 'N/A'}
                 </span>
               </div>
-              <div className="p-2 rounded bg-white/[0.02] border border-white/5 print:border-slate-300">
-                <span className="text-slate-400 text-[10px] block">Cross-Pol Delta (HH-HV)</span>
-                <span className="font-semibold text-slate-200 print:text-black">
+              <div className="p-2 rounded bg-paper-2 border border-rule print:border-black">
+                <span className="text-muted block print:text-black">Cross-pol delta (HH-HV)</span>
+                <span className="num font-semibold text-ink print:text-black">
                   {telemetry?.cross_pol_delta_db != null
                     ? `${telemetry.cross_pol_delta_db >= 0 ? '+' : ''}${telemetry.cross_pol_delta_db.toFixed(1)} dB`
                     : 'N/A'}
                 </span>
               </div>
-              <div className="p-2 rounded bg-white/[0.02] border border-white/5 print:border-slate-300">
-                <span className="text-slate-400 text-[10px] block">Contrast Rating</span>
-                <span className="font-semibold text-cyan-300 print:text-black">
+              <div className="p-2 rounded bg-paper-2 border border-rule print:border-black">
+                <span className="text-muted block print:text-black">Contrast rating</span>
+                <span className="font-semibold text-cool print:text-black">
                   {telemetry?.target_contrast_assessment || 'Normal'}
                 </span>
               </div>
             </div>
           </div>
 
-          {/* Operational Notes & Assessment */}
-          <div className="bg-slate-950/70 border border-white/10 rounded-xl p-4 print:border-black print:bg-slate-50 space-y-2">
-            <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-300 print:text-black">
-              Operational Notes & Assessment
+          <div className="bg-paper-3 border border-rule rounded-md p-4 print:border-black print:bg-white space-y-2">
+            <h3 className="text-xs font-semibold text-ink print:text-black">
+              Operational Notes and Assessment
             </h3>
             {isIceberg ? (
-              <div className="text-xs space-y-1.5 text-slate-300 print:text-black">
+              <div className="text-xs space-y-1.5 text-ink-2 print:text-black">
                 <div className="flex items-start gap-2">
-                  <span className="font-bold text-rose-400 print:text-rose-700 font-mono shrink-0">[HAZARD WARNING]</span>
+                  <span className="font-semibold text-accent print:text-black shrink-0">Hazard note:</span>
                   <span>
-                    High radar backscatter and volumetric scattering signature indicate active sea ice/glacial iceberg mass.
+                    High radar backscatter and volumetric scattering signature indicate active sea ice or glacial iceberg mass.
                   </span>
                 </div>
                 <div className="flex items-start gap-2">
-                  <span className="font-bold text-cyan-400 print:text-slate-800 font-mono shrink-0">[RECOMMENDED ASSESSMENT]</span>
+                  <span className="font-semibold text-cool print:text-black shrink-0">Recommended check:</span>
                   <span>
-                    Transmit radar target coordinates to International Ice Patrol (IIP) and Canadian Ice Service for inclusion in regional drift forecast models.
+                    Verify radar target coordinates against regional ice patrol and drift forecast charts before clearing nearby lanes.
                   </span>
                 </div>
               </div>
             ) : (
-              <div className="text-xs space-y-1.5 text-slate-300 print:text-black">
+              <div className="text-xs space-y-1.5 text-ink-2 print:text-black">
                 <div className="flex items-start gap-2">
-                  <span className="font-bold text-cyan-400 print:text-cyan-800 font-mono shrink-0">[VESSEL DETECTED]</span>
+                  <span className="font-semibold text-cool print:text-black shrink-0">Vessel signature:</span>
                   <span>
-                    Anisotropic dihedral/trihedral corner reflections and linear hull geometry indicate artificial maritime surface vessel.
+                    Anisotropic dihedral/trihedral corner reflections and linear hull geometry indicate a maritime surface vessel.
                   </span>
                 </div>
                 <div className="flex items-start gap-2">
-                  <span className="font-bold text-cyan-400 print:text-slate-800 font-mono shrink-0">[RECOMMENDED ASSESSMENT]</span>
+                  <span className="font-semibold text-cool print:text-black shrink-0">Recommended check:</span>
                   <span>
-                    Correlate target coordinates with AIS (Automatic Identification System) terrestrial and satellite feeds. If no AIS transponder response is identified in sector, flag contact as non-correlated vessel for standard maritime verification.
+                    Correlate target coordinates with AIS transponder feeds and review low-confidence predictions manually.
                   </span>
                 </div>
               </div>
             )}
           </div>
 
-          {/* Report Footer / Sign-off */}
-          <div className="border-t border-white/10 pt-3 flex flex-col sm:flex-row items-center justify-between text-[11px] font-mono text-slate-500 print:border-black print:text-slate-700">
-            <div>Sentinel-1 SAR Maritime Analysis Platform • S1-ATR v2</div>
-            <div>VERIFIED BY: AUTOMATED ATR INFERENCE ENGINE</div>
+          <div className="border-t border-rule pt-3 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-muted print:border-black print:text-black">
+            <div>SAR Vision Maritime Classifier | {activeModelName}</div>
+            <div>Automated model inference record</div>
           </div>
         </motion.div>
       </div>
