@@ -284,3 +284,17 @@ def test_v3_real_artifacts_end_to_end_and_angle_invariance():
     for vote in res_low["models"].values():
         assert 0.0 <= vote["probability_iceberg"] <= 1.0
         assert not np.isnan(vote["probability_iceberg"])
+
+
+def test_v3_is_available_false_when_convnext_missing_falls_back_to_v2(monkeypatch, tmp_path):
+    """When any v3 artifact (e.g. gitignored convnext ONNX) is absent, default falls back to v2."""
+    cfg = _sample_v3_config()
+    _write_stub_v3_dir(tmp_path, cfg)
+    monkeypatch.setattr(inference_v3, "MODELS_DIR", tmp_path)
+
+    assert SARClassifierV3.is_available() is True
+    assert predict_module.resolve_default_model() == "v3"
+
+    (tmp_path / "convnext.onnx").unlink()
+    assert SARClassifierV3.is_available() is False
+    assert predict_module.resolve_default_model() == "v2"

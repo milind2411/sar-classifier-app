@@ -78,6 +78,8 @@ cp -r "$REPO_DIR/backend/preprocessing" .
 mkdir -p data
 cp "$REPO_DIR/backend/main.py" .
 cp "$REPO_DIR/backend/inference.py" .
+cp "$REPO_DIR/backend/inference_v2.py" .
+cp "$REPO_DIR/backend/inference_v3.py" .
 cp "$REPO_DIR/backend/gradcam.py" .
 cp "$REPO_DIR/backend/xgb_inference.py" .
 cp "$REPO_DIR/backend/xgboost_service.py" .
@@ -89,12 +91,20 @@ cp "$REPO_DIR/backend/requirements.lock" .
 cp "$REPO_DIR/backend/requirements.txt" .
 cp "$REPO_DIR/backend/.dockerignore" .
 
-# Copy model artifacts
+# Copy model artifacts (v1, v2, v3 + angle-free XGBoost)
 mkdir -p models
 cp "$REPO_DIR/backend/models/sar_classifier.onnx" models/
-cp "$REPO_DIR/backend/models/xgb_baseline.json" models/
-cp "$REPO_DIR/backend/models/xgb_metadata.json" models/
-# Optional: copy Keras model if Grad-CAM explainability is desired
+cp "$REPO_DIR/backend/models/v2_config.json" models/
+cp "$REPO_DIR/backend/models/sar_effv2s_v2.onnx" models/
+cp "$REPO_DIR/backend/models/sar_small_cnn_v2.onnx" models/
+cp "$REPO_DIR/backend/models/v3_config.json" models/
+cp "$REPO_DIR/backend/models/xgb_baseline_v3.json" models/
+cp "$REPO_DIR/backend/models/xgb_metadata_v3.json" models/
+cp "$REPO_DIR/backend/models/sar_densenet121_crop45_v3.onnx" models/
+cp "$REPO_DIR/backend/models/sar_small_cnn_raw_v3_fold"*.onnx models/
+# Tracked via Git LFS on HF Spaces (>100 MB); omit if you prefer automatic v2 fallback:
+cp "$REPO_DIR/backend/models/sar_convnext_tiny_v3.onnx" models/
+# Optional: copy Keras model if Grad-CAM explainability is desired on v1
 cp "$REPO_DIR/backend/models/best_resnet_fusion.keras" models/
 
 # Copy Space configuration files from deploy/hf-space/
@@ -112,6 +122,8 @@ Copy-Item -Recurse "$REPO_DIR\backend\preprocessing" .
 New-Item -ItemType Directory -Force -Path data
 Copy-Item "$REPO_DIR\backend\main.py" .
 Copy-Item "$REPO_DIR\backend\inference.py" .
+Copy-Item "$REPO_DIR\backend\inference_v2.py" .
+Copy-Item "$REPO_DIR\backend\inference_v3.py" .
 Copy-Item "$REPO_DIR\backend\gradcam.py" .
 Copy-Item "$REPO_DIR\backend\xgb_inference.py" .
 Copy-Item "$REPO_DIR\backend\xgboost_service.py" .
@@ -125,9 +137,17 @@ Copy-Item "$REPO_DIR\backend\.dockerignore" .
 
 New-Item -ItemType Directory -Force -Path models
 Copy-Item "$REPO_DIR\backend\models\sar_classifier.onnx" models\
-Copy-Item "$REPO_DIR\backend\models\xgb_baseline.json" models\
-Copy-Item "$REPO_DIR\backend\models\xgb_metadata.json" models\
-# Optional: copy Keras model if Grad-CAM explainability is desired
+Copy-Item "$REPO_DIR\backend\models\v2_config.json" models\
+Copy-Item "$REPO_DIR\backend\models\sar_effv2s_v2.onnx" models\
+Copy-Item "$REPO_DIR\backend\models\sar_small_cnn_v2.onnx" models\
+Copy-Item "$REPO_DIR\backend\models\v3_config.json" models\
+Copy-Item "$REPO_DIR\backend\models\xgb_baseline_v3.json" models\
+Copy-Item "$REPO_DIR\backend\models\xgb_metadata_v3.json" models\
+Copy-Item "$REPO_DIR\backend\models\sar_densenet121_crop45_v3.onnx" models\
+Copy-Item "$REPO_DIR\backend\models\sar_small_cnn_raw_v3_fold*.onnx" models\
+# Tracked via Git LFS on HF Spaces (>100 MB); omit if you prefer automatic v2 fallback:
+Copy-Item "$REPO_DIR\backend\models\sar_convnext_tiny_v3.onnx" models\
+# Optional: copy Keras model if Grad-CAM explainability is desired on v1
 Copy-Item "$REPO_DIR\backend\models\best_resnet_fusion.keras" models\
 
 Copy-Item "$REPO_DIR\deploy\hf-space\Dockerfile" .\Dockerfile
