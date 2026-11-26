@@ -74,13 +74,18 @@ def _prewarm_v3():
         logger.error("[v3] loading failed: %s", e, exc_info=True)
 
 
+def _prewarm_models():
+    """Serialize ONNX and TensorFlow pre-warming to prevent concurrent startup memory spikes."""
+    _prewarm_v2()
+    _prewarm_v3()
+    _prewarm_gradcam()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Kick off model pre-warming in background threads on startup
+    # Pre-warm ONNX models first, then Grad-CAM sequentially in a background thread
     loop = asyncio.get_event_loop()
-    loop.run_in_executor(None, _prewarm_gradcam)
-    loop.run_in_executor(None, _prewarm_v2)
-    loop.run_in_executor(None, _prewarm_v3)
+    loop.run_in_executor(None, _prewarm_models)
     yield
 
 
