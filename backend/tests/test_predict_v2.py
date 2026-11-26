@@ -1,5 +1,5 @@
 """
-Tests for the ?model=v1|v2 switch and v2 ensemble review fields.
+Tests for the ?model=v1|v2|v3 switch, v2 fallback, and SARClassifierV2 load locking.
 
 They replace the real classifiers and history logger with fakes (except where locking is tested),
 so they need no ONNX files, model weights, or database.
@@ -30,6 +30,22 @@ FAKE_V2 = {
     },
 }
 
+FAKE_V3 = {
+    "probability_iceberg": 0.96,
+    "predicted_class": "iceberg",
+    "confidence": 0.96,
+    "needs_review": False,
+    "review_threshold": 0.84,
+    "models": {
+        "small_cnn_raw": {"probability_iceberg": 0.92, "raw_tta_probability": 0.90, "orientation_spread": 0.02},
+        "convnext_tiny": {"probability_iceberg": 0.97, "raw_tta_probability": 0.96, "orientation_spread": 0.01},
+        "densenet121_crop45": {"probability_iceberg": 0.94, "raw_tta_probability": 0.93, "orientation_spread": 0.02},
+        "xgb_angle_free": {"probability_iceberg": 0.91, "raw_tta_probability": 0.91, "orientation_spread": 0.0},
+        "v2_effv2s_lee": {"probability_iceberg": 0.95, "raw_tta_probability": 0.94, "orientation_spread": 0.01},
+        "v2_small_cnn_lee": {"probability_iceberg": 0.89, "raw_tta_probability": 0.88, "orientation_spread": 0.02},
+    },
+}
+
 
 def _chip():
     rng = np.random.default_rng(0)
@@ -46,6 +62,8 @@ def fakes(monkeypatch):
     monkeypatch.setattr(predict_module, "log_prediction", lambda **kw: logged.append(kw))
     monkeypatch.setattr(predict_module.SARClassifier, "predict", lambda *a, **k: (0.10, "ship", 0.90))
     monkeypatch.setattr(predict_module.SARClassifierV2, "predict", lambda *a, **k: FAKE_V2)
+    monkeypatch.setattr(predict_module.SARClassifierV3, "predict", lambda *a, **k: FAKE_V3)
+    monkeypatch.setattr(predict_module.SARClassifierV3, "is_available", lambda: False)
     try:
         from limiter import limiter
         limiter.reset()
@@ -54,14 +72,32 @@ def fakes(monkeypatch):
     return logged
 
 
-def test_default_model_is_v1(fakes):
-    r = client.post("/api/predict", json=_chip())
+def test_explicit_v1_model(fakes):
+    r = client.post("/api/predict?model=v1", json=_chip())
     assert r.status_code == 200
     body = r.json()
     assert body["predicted_class"] == "ship"
     assert body["model_version"] == "v1"
     assert body["needs_review"] is None and body["models"] is None
     assert fakes[-1]["model_used"] == "resnet50"
+
+
+def test_default_falls_back_to_v2_when_v3_absent(fakes):
+    r = client.post("/api/predict", json=_chip())
+    assert r.status_code == 200
+    body = r.json()
+    assert body["model_version"] == "v2"
+    assert fakes[-1]["model_used"] == "ensemble_v2"
+
+
+def test_default_is_v3_when_v3_available(fakes, monkeypatch):
+    monkeypatch.setattr(predict_module.SARClassifierV3, "is_available", lambda: True)
+    r = client.post("/api/predict", json=_chip())
+    assert r.status_code == 200
+    body = r.json()
+    assert body["model_version"] == "v3"
+    assert len(body["models"]) == 6
+    assert fakes[-1]["model_used"] == "ensemble_v3"
 
 
 def test_v2_returns_review_fields_and_logs_ensemble(fakes):
@@ -92,7 +128,7 @@ def test_v2_missing_model_files_returns_503(monkeypatch):
 
 
 def test_unknown_model_value_is_rejected():
-    r = client.post("/api/predict?model=v3", json=_chip())
+    r = client.post("/api/predict?model=v4", json=_chip())
     assert r.status_code == 422
 
 
@@ -105,10 +141,15 @@ def test_batch_v2(fakes):
     assert all(h["source"] == "batch" for h in fakes[-2:])
 
 
-def test_batch_default_is_v1(fakes):
-    r = client.post("/api/predict/batch", json={"chips": [_chip()]})
-    assert r.status_code == 200
-    assert r.json()["results"][0]["model_version"] == "v1"
+def test_batch_default_resolves_v2_fallback_and_explicit_v1(fakes):
+    r_def = client.post("/api/predict/batch", json={"chips": [_chip()]})
+    assert r_def.status_code == 200
+    assert r_def.json()["results"][0]["model_version"] == "v2"
+    assert fakes[-1]["model_used"] == "ensemble_v2"
+
+    r_v1 = client.post("/api/predict/batch?model=v1", json={"chips": [_chip()]})
+    assert r_v1.status_code == 200
+    assert r_v1.json()["results"][0]["model_version"] == "v1"
     assert fakes[-1]["model_used"] == "resnet50"
 
 

@@ -19,6 +19,7 @@ from schemas import (
 )
 from inference import SARClassifier, DEFAULT_SWEEP_ANGLES
 from inference_v2 import SARClassifierV2
+from inference_v3 import SARClassifierV3
 from gradcam import GradCamService
 from xgb_inference import XGBoostBaselineClassifier
 from preprocessing.radar_telemetry import extract_radar_quality_telemetry
@@ -41,23 +42,34 @@ router = APIRouter()
 
 V1_NAME = "resnet50"
 V2_NAME = "ensemble_v2"
-ModelChoice = Literal["v1", "v2"]
+V3_NAME = "ensemble_v3"
+ModelChoice = Literal["v1", "v2", "v3"]
+
+
+def resolve_default_model() -> str:
+    """Default to v3 when v3_config.json and all its artifacts exist; otherwise fall back to v2."""
+    return "v3" if SARClassifierV3.is_available() else "v2"
+
+
+def _format_ensemble_fields(version: str, out: dict) -> dict:
+    return {
+        "probability_iceberg": out["probability_iceberg"],
+        "predicted_class": out["predicted_class"],
+        "confidence": out["confidence"],
+        "model_version": version,
+        "needs_review": out["needs_review"],
+        "review_threshold": out["review_threshold"],
+        "models": {name: ModelVoteOutput(**vote) for name, vote in out["models"].items()},
+    }
 
 
 def _classify(model: str, band_1, band_2, inc_angle):
     """Run the chosen model. Returns (fields for PredictionOutput, model name for the history table).
-    v1 uses image + inc_angle; v2 ignores inc_angle."""
+    v1 uses image + inc_angle; v2 and v3 ignore inc_angle."""
+    if model == "v3":
+        return _format_ensemble_fields("v3", SARClassifierV3.predict(band_1, band_2, inc_angle)), V3_NAME
     if model == "v2":
-        out = SARClassifierV2.predict(band_1, band_2, inc_angle)
-        return {
-            "probability_iceberg": out["probability_iceberg"],
-            "predicted_class": out["predicted_class"],
-            "confidence": out["confidence"],
-            "model_version": "v2",
-            "needs_review": out["needs_review"],
-            "review_threshold": out["review_threshold"],
-            "models": {name: ModelVoteOutput(**vote) for name, vote in out["models"].items()},
-        }, V2_NAME
+        return _format_ensemble_fields("v2", SARClassifierV2.predict(band_1, band_2, inc_angle)), V2_NAME
     prob, predicted_class, confidence = SARClassifier.predict(band_1, band_2, inc_angle)
     return {"probability_iceberg": prob, "predicted_class": predicted_class, "confidence": confidence}, V1_NAME
 
@@ -66,14 +78,15 @@ MAX_UPLOAD_SIZE_BYTES = 2 * 1024 * 1024  # 2MB limit (typical chips are ~46KB .n
 
 
 @router.post("/predict", response_model=PredictionOutput)
-def predict(chip: ChipInput, model: ModelChoice = "v1"):
+def predict(chip: ChipInput, model: Optional[ModelChoice] = None):
     """
     Classify a single SAR chip as ship or iceberg.
-    Pass `?model=v2` for the angle-free EfficientNetV2-S + small CNN ensemble with needs_review gating.
+    Defaults to v3 when v3 weights are present, otherwise falls back to v2.
     """
-    logger.info("Single chip prediction requested (model=%s, inc_angle=%.2f°)", model, chip.inc_angle)
+    selected_model = model or resolve_default_model()
+    logger.info("Single chip prediction requested (model=%s, inc_angle=%.2f°)", selected_model, chip.inc_angle)
     try:
-        fields, model_used = _classify(model, chip.band_1, chip.band_2, chip.inc_angle)
+        fields, model_used = _classify(selected_model, chip.band_1, chip.band_2, chip.inc_angle)
         prob, predicted_class, confidence = fields["probability_iceberg"], fields["predicted_class"], fields["confidence"]
     except FileNotFoundError as e:
         logger.error("Prediction failed - model file missing: %s", e)
@@ -93,23 +106,24 @@ def predict(chip: ChipInput, model: ModelChoice = "v1"):
         source="predict",
     )
 
-    logger.info("Single prediction completed: model=%s, class=%s, prob=%.4f, conf=%.4f", model, predicted_class, prob, confidence)
+    logger.info("Single prediction completed: model=%s, class=%s, prob=%.4f, conf=%.4f", selected_model, predicted_class, prob, confidence)
 
     return PredictionOutput(**fields, telemetry=telemetry_obj)
 
 
 @router.post("/predict/batch", response_model=BatchPredictionOutput)
 @limiter.limit("5/minute")
-def predict_batch(request: Request, response: Response, payload: BatchChipInput, model: ModelChoice = "v1"):
+def predict_batch(request: Request, response: Response, payload: BatchChipInput, model: Optional[ModelChoice] = None):
     """
     Classify a batch of SAR chips as ship or iceberg (capped at 50 chips).
-    Pass `?model=v2` for the angle-free EfficientNetV2-S + small CNN ensemble.
+    Defaults to v3 when v3 weights are present, otherwise falls back to v2.
     """
-    logger.info("Batch prediction requested for %d chips (model=%s)", len(payload.chips), model)
+    selected_model = model or resolve_default_model()
+    logger.info("Batch prediction requested for %d chips (model=%s)", len(payload.chips), selected_model)
     results = []
     for idx, chip in enumerate(payload.chips):
         try:
-            fields, model_used = _classify(model, chip.band_1, chip.band_2, chip.inc_angle)
+            fields, model_used = _classify(selected_model, chip.band_1, chip.band_2, chip.inc_angle)
             prob, predicted_class, confidence = fields["probability_iceberg"], fields["predicted_class"], fields["confidence"]
         except FileNotFoundError as e:
             logger.error("Batch prediction failed at index %d - model missing: %s", idx, e)
@@ -240,15 +254,17 @@ def _process_upload_sync(contents: bytes, ext: str, selected_model: str):
 
 
 @router.post("/predict/upload", response_model=PredictionOutput)
-async def predict_upload(file: UploadFile = File(...), model: ModelChoice = "v1"):
+async def predict_upload(file: UploadFile = File(...), model: Optional[ModelChoice] = None):
     """
     Classify a SAR chip uploaded as a raw file (.json or .npz).
+    Defaults to v3 when v3 weights are present, otherwise falls back to v2.
     Offloads CPU-heavy parsing, inference, and telemetry to a worker threadpool so the async loop never blocks.
     """
+    selected_model = model or resolve_default_model()
     raw_name = os.path.basename((file.filename or "").replace("\\", "/"))
     safe_filename = safe_log_filename(file.filename)
     ext = Path(raw_name).suffix.lower()
-    logger.info("File upload prediction requested (format='%s', model=%s)", ext, model)
+    logger.info("File upload prediction requested (format='%s', model=%s)", ext, selected_model)
 
     if ext not in [".json", ".npz"]:
         logger.warning("Upload rejected: unsupported file extension '%s'", ext)
@@ -281,7 +297,7 @@ async def predict_upload(file: UploadFile = File(...), model: ModelChoice = "v1"
         raise HTTPException(status_code=400, detail=f"Failed to read uploaded file: {e}")
 
     fields, model_used, inc_angle, telemetry_obj = await run_in_threadpool(
-        _process_upload_sync, contents, ext, model
+        _process_upload_sync, contents, ext, selected_model
     )
     prob = fields["probability_iceberg"]
     predicted_class = fields["predicted_class"]
@@ -298,7 +314,7 @@ async def predict_upload(file: UploadFile = File(...), model: ModelChoice = "v1"
 
     logger.info(
         "File upload prediction completed: file='%s', model=%s, class=%s, prob=%.4f, conf=%.4f",
-        safe_filename, model, predicted_class, prob, confidence
+        safe_filename, selected_model, predicted_class, prob, confidence
     )
 
     return PredictionOutput(**fields, telemetry=telemetry_obj)
@@ -414,22 +430,18 @@ def compare_models(request: Request, response: Response, chip: ChipInput):
 
     # 4. Extract Key Physical Texture Highlights
     texture_highlights = RadarTextureHighlights(
-        hh_contrast=round(feats.get("hh_glcm_contrast_d1", 0.0), 4),
-        hh_homogeneity=round(feats.get("hh_glcm_homogeneity_d1", 0.0), 4),
-        hh_skewness=round(feats.get("hh_skewness", 0.0), 4),
-        hv_contrast=round(feats.get("hv_glcm_contrast_d1", 0.0), 4),
-        hv_homogeneity=round(feats.get("hv_glcm_homogeneity_d1", 0.0), 4),
-        diff_skewness=round(feats.get("diff_skewness", 0.0), 4),
+        hh_contrast=round(feats.get("glcm_hh_contrast_d1", 0.0), 4),
+        hh_homogeneity=round(feats.get("glcm_hh_homogeneity_d1", 0.0), 4),
+        hh_skewness=round(feats.get("hh_skew", 0.0), 4),
+        hv_contrast=round(feats.get("glcm_hv_contrast_d1", 0.0), 4),
+        hv_homogeneity=round(feats.get("glcm_hv_homogeneity_d1", 0.0), 4),
+        diff_skewness=round(feats.get("diff_skew", 0.0), 4),
     )
 
+    top_names = XGBoostBaselineClassifier.get_top_feature_names(limit=7)
     top_classical = {
-        "hh_glcm_energy_d2": round(feats.get("hh_glcm_energy_d2", 0.0), 4),
-        "hh_glcm_energy_d1": round(feats.get("hh_glcm_energy_d1", 0.0), 4),
-        "hh_skewness": round(feats.get("hh_skewness", 0.0), 4),
-        "hv_kurtosis": round(feats.get("hv_kurtosis", 0.0), 4),
-        "hv_glcm_contrast_d2": round(feats.get("hv_glcm_contrast_d2", 0.0), 4),
-        "hh_peak_to_mean": round(feats.get("hh_peak_to_mean", 0.0), 4),
-        "inc_angle": round(chip.inc_angle, 2),
+        name: round(float(feats.get(name, 0.0)), 4)
+        for name in top_names
     }
 
     telemetry_obj = _extract_telemetry_obj(chip.band_1, chip.band_2)

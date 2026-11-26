@@ -1,0 +1,75 @@
+{
+  "version": "v3",
+  "uses_inc_angle": false,
+  "tta_views": 8,
+  "review_threshold": 0.84,
+  "stack_mode": "logit_stack_l2",
+  "nested_cv_metrics": {
+    "full_accuracy": 0.91584,
+    "full_logloss": 0.20245,
+    "full_auc": 0.97546,
+    "selective_accuracy": 0.96805,
+    "selective_coverage": 0.83915,
+    "fold_thresholds": [
+      0.84,
+      0.835,
+      0.85,
+      0.84,
+      0.875
+    ],
+    "ship_as_iceberg_fp": 65,
+    "iceberg_as_ship_fn": 70
+  },
+  "temperatures": {
+    "small_cnn_raw": 0.59359,
+    "convnext_tiny": 0.91617,
+    "densenet121_crop45": 0.79098,
+    "xgb_angle_free": 1.00281,
+    "v2_effv2s_lee": 1.08788,
+    "v2_small_cnn_lee": 1.04304
+  },
+  "meta_learner": {
+    "type": "logistic_regression_l2",
+    "use_regime_features": false,
+    "feature_order": [
+      "small_cnn_raw",
+      "convnext_tiny",
+      "densenet121_crop45",
+      "xgb_angle_free",
+      "v2_effv2s_lee",
+      "v2_small_cnn_lee"
+    ],
+    "weights": [
+      0.120762,
+      0.467994,
+      0.103434,
+      0.275491,
+      0.164207,
+      0.032987
+    ],
+    "intercept": 0.093491,
+    "regime_scaler": null
+  },
+  "artifacts": {
+    "small_cnn_raw": [
+      "sar_small_cnn_raw_v3_fold0.onnx",
+      "sar_small_cnn_raw_v3_fold1.onnx",
+      "sar_small_cnn_raw_v3_fold2.onnx",
+      "sar_small_cnn_raw_v3_fold3.onnx",
+      "sar_small_cnn_raw_v3_fold4.onnx"
+    ],
+    "convnext_tiny": [
+      "sar_convnext_tiny_v3.onnx"
+    ],
+    "densenet121_crop45": [
+      "sar_densenet121_crop45_v3.onnx"
+    ],
+    "xgb_angle_free": "xgb_baseline_v3.json",
+    "v2_effv2s_lee": [
+      "sar_effv2s_v2.onnx"
+    ],
+    "v2_small_cnn_lee": [
+      "sar_small_cnn_v2.onnx"
+    ]
+  }
+}

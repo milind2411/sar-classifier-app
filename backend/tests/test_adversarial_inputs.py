@@ -157,7 +157,7 @@ def test_zero_variance_chip_predict_safe():
 def test_zero_variance_chip_compare_safe():
     """All-zero flat chips in dual-model comparison must compute without math errors."""
     onnx_path = Path(__file__).parent.parent / "models" / "sar_classifier.onnx"
-    xgb_path = Path(__file__).parent.parent / "models" / "xgb_baseline.json"
+    xgb_path = Path(__file__).parent.parent / "models" / "xgb_baseline_v3.json"
     if not onnx_path.exists() or not xgb_path.exists():
         pytest.skip("ONNX or XGBoost model file not found; skipping compare test.")
 
