@@ -21,13 +21,25 @@ class ChipInput(BaseModel):
         ..., min_length=CHIP_LENGTH, max_length=CHIP_LENGTH,
         description="Flattened 75x75 HV band, raw (unfiltered) values."
     )
-    inc_angle: float = Field(..., ge=0, le=90, description="Satellite incidence angle in degrees.")
+    inc_angle: Optional[float] = Field(
+        default=None,
+        ge=15.0,
+        le=60.0,
+        description="Satellite incidence angle in degrees (optional for v2/v3; required for v1).",
+    )
 
     @field_validator("band_1", "band_2")
     @classmethod
     def validate_finite_bands(cls, v: List[float]) -> List[float]:
         if any(not math.isfinite(x) for x in v):
             raise ValueError("Band array values must be finite numbers (NaN and Infinity are not permitted)")
+        return v
+
+    @field_validator("inc_angle")
+    @classmethod
+    def validate_finite_angle(cls, v: Optional[float]) -> Optional[float]:
+        if v is not None and not math.isfinite(v):
+            raise ValueError("Incidence angle must be a finite number")
         return v
 
 
@@ -165,13 +177,34 @@ class PredictionHistoryItem(BaseModel):
     predicted_class: str = Field(..., description="'ship' or 'iceberg'")
     probability_iceberg: float = Field(..., description="Probability score in [0, 1]")
     confidence: float = Field(..., description="Confidence score in [0.5, 1.0]")
-    inc_angle: float = Field(..., description="Satellite incidence angle in degrees")
+    inc_angle: Optional[float] = Field(default=None, description="Satellite incidence angle in degrees (nullable for angle-free models)")
     model_used: str = Field(..., description="Model identifier (e.g. 'resnet50')")
     source: str = Field(..., description="Source route (e.g. 'predict', 'upload', 'batch')")
 
 
 class HealthResponse(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+
     status: str = Field(..., description="System health status ('ok')")
+    default_model: Optional[str] = Field(default=None, description="Resolved default inference model ('v3' or 'v2')")
+    v3_available: Optional[bool] = Field(default=None, description="True when all v3 ONNX/XGBoost artifacts are present")
+    models_loaded: Optional[Dict[str, bool]] = Field(default=None, description="Loaded state for v1, v2, and v3 engines")
+
+
+class V3ModelMetadata(BaseModel):
+    loaded: bool = Field(..., description="True when v3 ONNX/XGBoost sessions are initialized")
+    uses_inc_angle: bool = Field(default=False, description="Whether incidence angle affects predictions")
+    review_threshold: Optional[float] = Field(default=None, description="Calibrated confidence gate for needs_review")
+    stack_mode: Optional[str] = Field(default=None, description="Level-2 stacking strategy")
+    members: List[str] = Field(default_factory=list, description="Ordered Level-1 member identifiers")
+    weights: Dict[str, float] = Field(default_factory=dict, description="Meta-learner coefficient per Level-1 member")
+    nested_cv_metrics: Optional[Dict[str, object]] = Field(default=None, description="Nested 5-fold CV performance metrics")
+
+
+class ModelsInfoResponse(BaseModel):
+    default_model: str = Field(..., description="Default classification model ('v3' or 'v2')")
+    available_models: List[str] = Field(default_factory=list, description="Available model versions on disk")
+    v3: V3ModelMetadata = Field(..., description="Dynamic metadata and stacking weights read from v3_config.json")
 
 
 # ─── Phase 22: Full-Scene Ingestion & CFAR Prescreener ───────────────────────

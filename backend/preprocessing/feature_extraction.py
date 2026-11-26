@@ -17,7 +17,6 @@ import math
 from typing import Dict, List, Optional
 import numpy as np
 from scipy.ndimage import label as nd_label
-from scipy.spatial import ConvexHull
 
 from preprocessing.preprocessing_v2 import lee_filter_v2
 from preprocessing.sar_preprocessing import CHIP_SIZE, lee_filter
@@ -130,6 +129,32 @@ def _compute_stats_channel(img: np.ndarray, prefix: str) -> Dict[str, float]:
     }
 
 
+def _convex_hull_area(pts: np.ndarray) -> float:
+    """Compute exact 2D convex-hull polygon area in memory without SciPy temp-file I/O."""
+    ordered = pts[np.lexsort((pts[:, 1], pts[:, 0]))]
+    if len(ordered) < 3:
+        return 0.0
+
+    def _cross(o, a, b) -> float:
+        return float((a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]))
+
+    lower = []
+    for p in ordered:
+        while len(lower) >= 2 and _cross(lower[-2], lower[-1], p) <= 0.0:
+            lower.pop()
+        lower.append(p)
+    upper = []
+    for p in reversed(ordered):
+        while len(upper) >= 2 and _cross(upper[-2], upper[-1], p) <= 0.0:
+            upper.pop()
+        upper.append(p)
+    hull = np.asarray(lower[:-1] + upper[:-1], dtype=np.float64)
+    if len(hull) < 3:
+        return 0.0
+    x, y = hull[:, 0], hull[:, 1]
+    return 0.5 * abs(float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
+
+
 def _compute_raw_morphology_and_radiometry(hh_raw: np.ndarray, hv_raw: np.ndarray) -> Dict[str, float]:
     """Compute 10 angle-free raw dB morphology, contrast, linear power, and 7x7 Lee loss features."""
     hh_clutter = hh_raw[CLUTTER_MASK]
@@ -166,7 +191,7 @@ def _compute_raw_morphology_and_radiometry(hh_raw: np.ndarray, hv_raw: np.ndarra
                 np.column_stack([rr + 0.5, cc - 0.5]),
                 np.column_stack([rr + 0.5, cc + 0.5]),
             ])
-            hull_area = float(ConvexHull(corners).volume)
+            hull_area = _convex_hull_area(corners)
             solidity = min(1.0, area / max(hull_area, area))
 
     hh_peak = float(np.max(hh_raw))

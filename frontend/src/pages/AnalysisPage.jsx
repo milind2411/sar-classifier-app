@@ -40,7 +40,22 @@ export default function AnalysisPage() {
     fullPipelineLoading,
     selectedModel,
     setSelectedModel,
+    modelsInfo,
+    updateChipAngle,
   } = useChip();
+
+  const availableOptions = useMemo(() => {
+    const allowed = modelsInfo?.available_models;
+    if (!allowed || allowed.length === 0) return MODEL_OPTIONS;
+    const filtered = MODEL_OPTIONS.filter((m) => allowed.includes(m.id));
+    return filtered.length > 0 ? filtered : MODEL_OPTIONS;
+  }, [modelsInfo]);
+
+  const activeMeta = getModelMeta(selectedModel);
+  const [angleDraft, setAngleDraft] = useState('');
+  useEffect(() => {
+    setAngleDraft(chip?.inc_angle != null ? String(chip.inc_angle) : '');
+  }, [chip?.inc_angle]);
 
   // Trigger automatic classification if query param ?classify=1 is present
   useEffect(() => {
@@ -103,13 +118,13 @@ export default function AnalysisPage() {
         </div>
 
         <div className="flex items-center gap-2.5 flex-wrap">
-          {/* Model Selector Toggle (v1 vs v2 vs v3) */}
+          {/* Model Selector Toggle (v3 vs v2 vs v1) */}
           <div
             role="group"
             aria-label="Select classification model"
             className="flex items-center p-0.5 bg-paper-3 border border-rule rounded-pill"
           >
-            {MODEL_OPTIONS.map((m) => {
+            {availableOptions.map((m) => {
               const active = selectedModel === m.id;
               const activeCls = m.usesIncAngle
                 ? 'bg-cool-soft text-cool border border-rule-2'
@@ -169,15 +184,15 @@ export default function AnalysisPage() {
         </div>
       </div>
 
-      {/* ── Image-Only Ensemble Notice (Ignores Incidence Angle) ── */}
-      {!getModelMeta(selectedModel).usesIncAngle && (
+      {/* ── Angle-Free Notice & Input Status ── */}
+      {!activeMeta.usesIncAngle && (
         <div
           role="status"
-          className="px-4 py-3 rounded-pill bg-accent-soft border border-rule-2 text-ink-2 text-xs flex items-center gap-2.5"
+          className="px-4 py-3 rounded-pill bg-accent-soft border border-rule-2 text-ink-2 text-xs flex items-center gap-2.5 flex-wrap"
         >
-          <span className="font-medium text-accent shrink-0">Model {selectedModel} active:</span>
+          <span className="font-medium text-accent shrink-0">{activeMeta.title}:</span>
           <span>
-            {getModelMeta(selectedModel).archSummary}. The satellite incidence angle is ignored by {selectedModel}.
+            Angle-free model — immune to orbit leakage ({activeMeta.archSummary}).
           </span>
         </div>
       )}
@@ -228,7 +243,7 @@ export default function AnalysisPage() {
                   <code className="font-mono text-cool">band_2</code>: 5,625 floats (75 × 75 HV polarization in dB)
                 </div>
                 <div>
-                  <code className="font-mono text-cool">inc_angle</code>: satellite look angle in degrees (30° to 46°)
+                  <code className="font-mono text-cool">inc_angle</code>: optional for v3/v2 (15° to 60° required for v1 diagnostic)
                 </div>
               </div>
             </div>
@@ -262,7 +277,7 @@ export default function AnalysisPage() {
                   <div className="bg-paper-3 border border-rule rounded-pill p-2.5 text-center">
                     <dt className="text-muted">Look angle</dt>
                     <dd className="num text-ink font-medium mt-0.5">
-                      {chip.inc_angle != null ? `${Number(chip.inc_angle).toFixed(1)}°` : 'N/A'}
+                      {chip.inc_angle != null ? `${Number(chip.inc_angle).toFixed(1)}°` : 'Omitted'}
                     </dd>
                   </div>
 
@@ -280,6 +295,56 @@ export default function AnalysisPage() {
                     </dd>
                   </div>
                 </dl>
+
+                {/* ── Interactive Incidence Angle Control (Disabled for Angle-Free v2/v3, Active for v1) ── */}
+                <div className="bg-paper-3 border border-rule rounded-pill p-3 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="inc-angle-input" className="text-ink-2 font-medium">
+                      Incidence angle (deg)
+                      {!activeMeta.usesIncAngle && (
+                        <span className="ml-1.5 text-[11px] text-muted font-normal">(optional)</span>
+                      )}
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        id="inc-angle-input"
+                        type="number"
+                        min="15"
+                        max="60"
+                        step="0.1"
+                        disabled={!activeMeta.usesIncAngle}
+                        value={angleDraft}
+                        placeholder="Optional"
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setAngleDraft(raw);
+                          if (raw === '') {
+                            updateChipAngle(null);
+                          } else {
+                            const num = Number(raw);
+                            if (Number.isFinite(num)) updateChipAngle(num);
+                          }
+                        }}
+                        className="w-24 px-2 py-1 rounded bg-paper-2 border border-rule text-ink num text-xs disabled:opacity-55 disabled:cursor-not-allowed"
+                      />
+                      {activeMeta.usesIncAngle && (
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => handleClassify('v1')}
+                          className="btn-quiet min-h-[28px] px-2.5 text-xs"
+                        >
+                          Apply
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-muted m-0">
+                    {activeMeta.usesIncAngle
+                      ? 'Active for ResNet50 Diagnostic (v1) and Angle Sweep experiments (valid range 15°–60°).'
+                      : 'Angle-free model — immune to orbit leakage (active only when v1 or Angle Sweep is used).'}
+                  </p>
+                </div>
 
                 {chip.description && (
                   <p className="text-xs text-muted leading-relaxed pt-2 border-t border-rule">
@@ -470,7 +535,7 @@ export default function AnalysisPage() {
                               Compare ResNet50 (v1) against classical ML
                             </h4>
                             <p className="text-xs text-muted leading-relaxed">
-                              Evaluates agreement between the ResNet50 (v1) neural network and XGBoost trained on 49 Haralick GLCM textures and clutter moments.
+                              Evaluates agreement between the ResNet50 (v1) neural network and XGBoost trained on 58 angle-free GLCM textures, morphology, and clutter moments.
                             </p>
                           </div>
                           <button

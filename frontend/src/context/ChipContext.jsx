@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useCallback, useEffect } from 'react';
 import { useReducedMotion } from 'framer-motion';
-import { predict, angleSweep, gradcam, compare, checkHealth, loadSampleChip } from '../api';
+import { predict, angleSweep, gradcam, compare, checkHealth, fetchModels, loadSampleChip } from '../api';
+import { DEFAULT_MODEL, DEFAULT_V3_MEMBERS, DEFAULT_V3_WEIGHTS } from '../data/models';
 import { SAMPLE_DATASETS } from '../data/sampleDatasets';
 
 export { SAMPLE_DATASETS };
@@ -19,9 +20,9 @@ export function ChipProvider({ children }) {
       transition: shouldReduceMotion
         ? {}
         : {
-            staggerChildren: 0.08,
-            delayChildren: 0.05,
-          },
+          staggerChildren: 0.08,
+          delayChildren: 0.05,
+        },
     },
   };
 
@@ -40,7 +41,20 @@ export function ChipProvider({ children }) {
   // ── State ──
   const [chip, setChip] = useState(null); // { band_1, band_2, inc_angle, label?, name }
   const [result, setResult] = useState(null); // PredictionOutput
-  const [selectedModel, setSelectedModel] = useState('v3'); // 'v1' | 'v2' | 'v3'
+  const [selectedModel, setSelectedModel] = useState(DEFAULT_MODEL); // 'v1' | 'v2' | 'v3'
+  const [modelsInfo, setModelsInfo] = useState({
+    default_model: DEFAULT_MODEL,
+    available_models: ['v1', 'v2', 'v3'],
+    v3: {
+      loaded: false,
+      uses_inc_angle: false,
+      review_threshold: 0.84,
+      stack_mode: 'logit_stack_l2',
+      members: DEFAULT_V3_MEMBERS,
+      weights: DEFAULT_V3_WEIGHTS,
+      nested_cv_metrics: null,
+    },
+  });
   const [modelMode, setModelMode] = useState('resnet'); // 'resnet' | 'xgboost' | 'compare'
   const [compareResult, setCompareResult] = useState(null); // ModelComparisonOutput
   const [sweepData, setSweepData] = useState([]); // AngleSweepPoint[]
@@ -53,7 +67,7 @@ export function ChipProvider({ children }) {
   const [error, setError] = useState(null);
   const [backendOnline, setBackendOnline] = useState(null);
 
-  // ── Health check on mount ──
+  // ── Health check & /api/models discovery on mount ──
   useEffect(() => {
     let isMounted = true;
     checkHealth()
@@ -63,9 +77,29 @@ export function ChipProvider({ children }) {
       .catch(() => {
         if (isMounted) setBackendOnline(false);
       });
+    fetchModels()
+      .then((data) => {
+        if (!isMounted || !data) return;
+        setModelsInfo((prev) => ({
+          ...prev,
+          ...data,
+          v3: { ...prev.v3, ...(data.v3 || {}) },
+        }));
+        if (data.default_model === 'v1' || data.default_model === 'v2' || data.default_model === 'v3') {
+          setSelectedModel(data.default_model);
+        }
+      })
+      .catch(() => {
+        // Gracefully keep DEFAULT_MODEL ('v3') fallback when /api/models is unavailable
+      });
     return () => {
       isMounted = false;
     };
+  }, []);
+
+  // ── Update incidence angle on active chip (used by v1 interactive control) ──
+  const updateChipAngle = useCallback((nextAngle) => {
+    setChip((prev) => (prev ? { ...prev, inc_angle: nextAngle } : prev));
   }, []);
 
   // ── Load a chip (from dropzone or sample selector) ──
@@ -132,6 +166,9 @@ export function ChipProvider({ children }) {
           models: null,
         });
       } else {
+        if (activeModel === 'v1' && chip.inc_angle == null) {
+          throw new Error('Incidence angle (15°–60°) is required when using ResNet50 Diagnostic (v1).');
+        }
         const res = await predict(chip.band_1, chip.band_2, chip.inc_angle, activeModel);
         setResult(res);
         setCompareResult(null);
@@ -149,7 +186,8 @@ export function ChipProvider({ children }) {
     setLoading(true);
     setError(null);
     try {
-      const compRes = await compare(chip.band_1, chip.band_2, chip.inc_angle);
+      const diagAngle = chip.inc_angle ?? 39.5;
+      const compRes = await compare(chip.band_1, chip.band_2, diagAngle);
       setCompareResult(compRes);
       setResult({
         probability_iceberg: compRes.resnet.probability_iceberg,
@@ -170,7 +208,8 @@ export function ChipProvider({ children }) {
     setGradcamLoading(true);
     setError(null);
     try {
-      const res = await gradcam(chip.band_1, chip.band_2, chip.inc_angle);
+      const diagAngle = chip.inc_angle ?? 39.5;
+      const res = await gradcam(chip.band_1, chip.band_2, diagAngle);
       setGradcamData(res);
     } catch (err) {
       setError(`Grad-CAM: ${err.message}`);
@@ -203,9 +242,10 @@ export function ChipProvider({ children }) {
     setGradcamLoading(true);
     setError(null);
     try {
-      const compPromise = compare(chip.band_1, chip.band_2, chip.inc_angle);
+      const diagAngle = chip.inc_angle ?? 39.5;
+      const compPromise = compare(chip.band_1, chip.band_2, diagAngle);
       const sweepPromise = angleSweep(chip.band_1, chip.band_2);
-      const gradcamPromise = gradcam(chip.band_1, chip.band_2, chip.inc_angle);
+      const gradcamPromise = gradcam(chip.band_1, chip.band_2, diagAngle);
       const predictPromise = predict(chip.band_1, chip.band_2, chip.inc_angle, selectedModel);
 
       const [compRes, sweepRes, gradcamRes, predRes] = await Promise.all([
@@ -350,20 +390,18 @@ ${Object.entries(result.models).map(([name, m]) => `* ${name.padEnd(18)}: P(Iceb
 3. GRAD-CAM SPATIAL ATTRIBUTION
 --------------------------------------------------------------------------------
 * Grad-CAM Status   : ${gradcamSummaryStr}
-* Physical Context  : ${
-      isIceberg
+* Physical Context  : ${isIceberg
         ? 'Distributed volumetric scattering and irregular boundary attenuation characteristic of sea ice.'
         : 'Concentrated double-bounce corner reflection from metallic vessel superstructure and vertical bulkheads.'
-    }
+      }
 
 --------------------------------------------------------------------------------
 4. ANALYSIS NOTES
 --------------------------------------------------------------------------------
-${
-  isIceberg
-    ? 'Classification indicates glacial ice target profile. Cross-referencing with optical imagery or nautical charts recommended.'
-    : 'Classification indicates surface vessel target profile.'
-}${telemetrySummaryStr}${compareSummaryStr}
+${isIceberg
+        ? 'Classification indicates glacial ice target profile. Cross-referencing with optical imagery or nautical charts recommended.'
+        : 'Classification indicates surface vessel target profile.'
+      }${telemetrySummaryStr}${compareSummaryStr}
 ================================================================================
 END OF REPORT — SAR-VISION ATR ANALYSIS
 ================================================================================
@@ -383,6 +421,7 @@ END OF REPORT — SAR-VISION ATR ANALYSIS
   const value = {
     chip,
     setChip,
+    updateChipAngle,
     loadChip,
     loadSample,
     sampleDatasets: SAMPLE_DATASETS,
@@ -390,6 +429,7 @@ END OF REPORT — SAR-VISION ATR ANALYSIS
     setResult,
     selectedModel,
     setSelectedModel,
+    modelsInfo,
     modelMode,
     setModelMode,
     compareResult,

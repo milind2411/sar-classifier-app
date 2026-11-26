@@ -15,7 +15,9 @@ Level-2 stacking (`stack_mode == "logit_stack_l2"`):
   prob_iceberg = sigmoid(z), needs_review = confidence < review_threshold
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import threading
 from typing import Dict, List, Optional
@@ -26,6 +28,7 @@ import xgboost as xgb
 
 import inference_v2
 from inference_v2 import CLIP, SARClassifierV2, _logit, _sigmoid
+from ort_utils import create_ort_session
 from preprocessing.feature_extraction import extract_features_dict
 from preprocessing.preprocessing_v2 import CHIP_SIZE, process_chip_v2, tta_views
 import xgb_inference
@@ -34,6 +37,38 @@ from xgb_inference import XGBoostBaselineClassifier
 MODELS_DIR = Path(__file__).parent / "models"
 V3_CONFIG_FILENAME = "v3_config.json"
 DEFAULT_V2_TEMPERATURES = {"effv2s": 0.8143, "small_cnn": 0.8317}
+
+_EXECUTOR_LOCK = threading.Lock()
+_EXECUTOR: Optional[ThreadPoolExecutor] = None
+_EXECUTOR_WORKERS: Optional[int] = None
+
+_SEMAPHORE_LOCK = threading.Lock()
+_SEMAPHORE_LIMIT = max(1, int(os.getenv("MAX_CONCURRENT_INFERENCE", "2")))
+_INFERENCE_SEMAPHORE = threading.BoundedSemaphore(_SEMAPHORE_LIMIT)
+
+
+def _get_parallel_executor() -> ThreadPoolExecutor:
+    """Return a reusable ThreadPoolExecutor sized by V3_PARALLEL_WORKERS (default 4)."""
+    global _EXECUTOR, _EXECUTOR_WORKERS
+    workers = max(1, int(os.getenv("V3_PARALLEL_WORKERS", "4")))
+    if _EXECUTOR is None or _EXECUTOR_WORKERS != workers:
+        with _EXECUTOR_LOCK:
+            if _EXECUTOR is None or _EXECUTOR_WORKERS != workers:
+                _EXECUTOR = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="sar-v3")
+                _EXECUTOR_WORKERS = workers
+    return _EXECUTOR
+
+
+def _get_inference_semaphore() -> threading.BoundedSemaphore:
+    """Return module-level bounded semaphore limiting concurrent v3 inferences."""
+    global _INFERENCE_SEMAPHORE, _SEMAPHORE_LIMIT
+    limit = max(1, int(os.getenv("MAX_CONCURRENT_INFERENCE", "2")))
+    if limit != _SEMAPHORE_LIMIT:
+        with _SEMAPHORE_LOCK:
+            if limit != _SEMAPHORE_LIMIT:
+                _INFERENCE_SEMAPHORE = threading.BoundedSemaphore(limit)
+                _SEMAPHORE_LIMIT = limit
+    return _INFERENCE_SEMAPHORE
 
 
 def build_raw_mean_composite(raw_band_1, raw_band_2) -> np.ndarray:
@@ -86,6 +121,50 @@ class SARClassifierV3:
             return False
 
     @classmethod
+    def get_metadata(cls) -> dict:
+        """Read v3 configuration metadata from v3_config.json with safe defaults when absent."""
+        loaded = cls._sessions is not None
+        cfg_path = cls._config_path()
+        if not cfg_path.exists():
+            return {
+                "loaded": loaded,
+                "uses_inc_angle": False,
+                "review_threshold": None,
+                "stack_mode": None,
+                "members": [],
+                "weights": {},
+                "nested_cv_metrics": None,
+            }
+        try:
+            config = json.loads(cfg_path.read_text(encoding="utf-8"))
+            meta = config.get("meta_learner", {})
+            members = list(meta.get("feature_order", []))
+            raw_weights = list(meta.get("weights", []))
+            weights = {
+                name: float(w)
+                for name, w in zip(members, raw_weights)
+            }
+            return {
+                "loaded": loaded,
+                "uses_inc_angle": bool(config.get("uses_inc_angle", False)),
+                "review_threshold": float(config["review_threshold"]) if "review_threshold" in config else None,
+                "stack_mode": config.get("stack_mode"),
+                "members": members,
+                "weights": weights,
+                "nested_cv_metrics": config.get("nested_cv_metrics"),
+            }
+        except Exception:
+            return {
+                "loaded": loaded,
+                "uses_inc_angle": False,
+                "review_threshold": None,
+                "stack_mode": None,
+                "members": [],
+                "weights": {},
+                "nested_cv_metrics": None,
+            }
+
+    @classmethod
     def load(cls) -> None:
         """Thread-safe lazy initialization with double-checked locking."""
         if cls._sessions is None:
@@ -136,14 +215,14 @@ class SARClassifierV3:
                         for v2_key in ("v2_effv2s_lee", "v2_small_cnn_lee"):
                             v2_files = artifacts[v2_key]
                             sessions[v2_key] = [
-                                ort.InferenceSession(str(MODELS_DIR / fn), providers=["CPUExecutionProvider"])
+                                create_ort_session(MODELS_DIR / fn, session_factory=ort.InferenceSession)
                                 for fn in (v2_files if isinstance(v2_files, list) else [v2_files])
                             ]
 
                     for key in ("small_cnn_raw", "convnext_tiny", "densenet121_crop45"):
                         files = artifacts[key]
                         sessions[key] = [
-                            ort.InferenceSession(str(MODELS_DIR / fn), providers=["CPUExecutionProvider"])
+                            create_ort_session(MODELS_DIR / fn, session_factory=ort.InferenceSession)
                             for fn in (files if isinstance(files, list) else [files])
                         ]
 
@@ -218,22 +297,62 @@ class SARClassifierV3:
         sessions = cls._sessions
         v2_temps = cls._v2_temps
 
-        raw_views = tta_views(build_raw_mean_composite(band_1, band_2))
-        hybrid_views = tta_views(build_hybrid_power_composite(band_1, band_2))
-        lee7_views = process_chip_v2(band_1, band_2)
+        parallel_enabled = os.getenv("V3_PARALLEL_EXEC", "1").strip().lower() not in (
+            "0",
+            "false",
+            "no",
+            "off",
+        )
 
-        level1_raw: Dict[str, tuple[float, float]] = {
-            "small_cnn_raw": cls._run_logit_onnx_group(sessions["small_cnn_raw"], raw_views),
-            "convnext_tiny": cls._run_logit_onnx_group(sessions["convnext_tiny"], raw_views),
-            "densenet121_crop45": cls._run_logit_onnx_group(sessions["densenet121_crop45"], hybrid_views),
-            "xgb_angle_free": (cls._predict_xgb_margin(band_1, band_2), 0.0),
-            "v2_effv2s_lee": cls._run_v2_prob_onnx(
-                sessions["v2_effv2s_lee"][0], lee7_views, v2_temps.get("effv2s", 0.8143)
-            ),
-            "v2_small_cnn_lee": cls._run_v2_prob_onnx(
-                sessions["v2_small_cnn_lee"][0], lee7_views, v2_temps.get("small_cnn", 0.8317)
-            ),
-        }
+        with _get_inference_semaphore():
+            raw_views = tta_views(build_raw_mean_composite(band_1, band_2))
+            hybrid_views = tta_views(build_hybrid_power_composite(band_1, band_2))
+            lee7_views = process_chip_v2(band_1, band_2)
+
+            if parallel_enabled:
+                executor = _get_parallel_executor()
+                futures = {
+                    "small_cnn_raw": executor.submit(
+                        cls._run_logit_onnx_group, sessions["small_cnn_raw"], raw_views
+                    ),
+                    "convnext_tiny": executor.submit(
+                        cls._run_logit_onnx_group, sessions["convnext_tiny"], raw_views
+                    ),
+                    "densenet121_crop45": executor.submit(
+                        cls._run_logit_onnx_group, sessions["densenet121_crop45"], hybrid_views
+                    ),
+                    "xgb_angle_free": executor.submit(
+                        lambda: (cls._predict_xgb_margin(band_1, band_2), 0.0)
+                    ),
+                    "v2_effv2s_lee": executor.submit(
+                        cls._run_v2_prob_onnx,
+                        sessions["v2_effv2s_lee"][0],
+                        lee7_views,
+                        v2_temps.get("effv2s", 0.8143),
+                    ),
+                    "v2_small_cnn_lee": executor.submit(
+                        cls._run_v2_prob_onnx,
+                        sessions["v2_small_cnn_lee"][0],
+                        lee7_views,
+                        v2_temps.get("small_cnn", 0.8317),
+                    ),
+                }
+                level1_raw: Dict[str, tuple[float, float]] = {
+                    name: fut.result() for name, fut in futures.items()
+                }
+            else:
+                level1_raw = {
+                    "small_cnn_raw": cls._run_logit_onnx_group(sessions["small_cnn_raw"], raw_views),
+                    "convnext_tiny": cls._run_logit_onnx_group(sessions["convnext_tiny"], raw_views),
+                    "densenet121_crop45": cls._run_logit_onnx_group(sessions["densenet121_crop45"], hybrid_views),
+                    "xgb_angle_free": (cls._predict_xgb_margin(band_1, band_2), 0.0),
+                    "v2_effv2s_lee": cls._run_v2_prob_onnx(
+                        sessions["v2_effv2s_lee"][0], lee7_views, v2_temps.get("effv2s", 0.8143)
+                    ),
+                    "v2_small_cnn_lee": cls._run_v2_prob_onnx(
+                        sessions["v2_small_cnn_lee"][0], lee7_views, v2_temps.get("small_cnn", 0.8317)
+                    ),
+                }
 
         meta = cfg["meta_learner"]
         temperatures = cfg["temperatures"]

@@ -71,7 +71,11 @@ def load_sample(filename: str) -> dict:
 def test_health():
     response = client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
+    data = response.json()
+    assert data["status"] == "ok"
+    assert data["default_model"] in ("v2", "v3")
+    assert isinstance(data["v3_available"], bool)
+    assert isinstance(data["models_loaded"], dict)
 
 
 def test_cors_allowed_origin():

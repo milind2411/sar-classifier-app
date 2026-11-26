@@ -24,6 +24,7 @@ from typing import Dict, List, Optional
 import numpy as np
 import onnxruntime as ort
 
+from ort_utils import create_ort_session
 from preprocessing.preprocessing_v2 import process_chip_v2
 
 MODELS_DIR = Path(__file__).parent / "models"
@@ -46,6 +47,17 @@ class SARClassifierV2:
     _lock = threading.Lock()
 
     @classmethod
+    def is_available(cls) -> bool:
+        """Return True only when v2_config.json and its ONNX model files exist."""
+        if not CONFIG_PATH.exists():
+            return False
+        try:
+            config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            return all((MODELS_DIR / filename).exists() for filename in config["models"].values())
+        except Exception:
+            return False
+
+    @classmethod
     def load(cls) -> None:
         # 1. Fast path: return existing sessions without acquiring lock
         if cls._sessions is None:
@@ -63,7 +75,7 @@ class SARClassifierV2:
                         path = MODELS_DIR / filename
                         if not path.exists():
                             raise FileNotFoundError(f"ONNX model not found at {path}")
-                        sessions[name] = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+                        sessions[name] = create_ort_session(path, session_factory=ort.InferenceSession)
                     # Publish _config before _sessions so fast-path callers never read None _config
                     cls._config = config
                     cls._sessions = sessions

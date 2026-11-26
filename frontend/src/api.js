@@ -82,9 +82,13 @@ async function request(endpoint, body, timeoutMs = REQUEST_TIMEOUT_MS) {
  * @param {'v1'|'v2'|'v3'} [model='v3']  Model version ('v1', 'v2', or 'v3', default 'v3')
  * @returns {Promise<object>}
  */
-export function predict(band_1, band_2, inc_angle, model = 'v3') {
+export function predict(band_1, band_2, inc_angle = null, model = 'v3') {
   const query = model ? `?model=${encodeURIComponent(model)}` : '';
-  return request(`/predict${query}`, { band_1, band_2, inc_angle });
+  const body = { band_1, band_2 };
+  if (inc_angle != null && inc_angle !== '' && Number.isFinite(Number(inc_angle))) {
+    body.inc_angle = Number(inc_angle);
+  }
+  return request(`/predict${query}`, body);
 }
 
 /**
@@ -181,7 +185,29 @@ export async function getHistory(limit = 50) {
 export function predictBatch(chips, model = 'v3') {
   const query = model ? `?model=${encodeURIComponent(model)}` : '';
   const timeoutMs = model === 'v3' ? 180_000 : REQUEST_TIMEOUT_MS;
-  return request(`/predict/batch${query}`, { chips }, timeoutMs);
+  const normalizedChips = chips.map((c) => {
+    const entry = { band_1: c.band_1, band_2: c.band_2 };
+    if (c.inc_angle != null && c.inc_angle !== '' && Number.isFinite(Number(c.inc_angle))) {
+      entry.inc_angle = Number(c.inc_angle);
+    }
+    return entry;
+  });
+  return request(`/predict/batch${query}`, { chips: normalizedChips }, timeoutMs);
+}
+
+/**
+ * Fetch active model availability, resolved default model, and dynamic v3 metadata.
+ */
+export async function fetchModels(timeoutMs = 10_000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${BASE}/models`, { signal: controller.signal });
+    if (!res.ok) throw new Error(`Models metadata error ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

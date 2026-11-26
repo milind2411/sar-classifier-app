@@ -1,7 +1,12 @@
 import { useState, useEffect } from 'react';
 import { motion, useMotionValue, useSpring, useReducedMotion } from 'framer-motion';
 import { useChip } from '../context/ChipContext';
-import { getModelMeta, getReviewThreshold, getVoteModelMeta } from '../data/models';
+import {
+  DEFAULT_V3_WEIGHTS,
+  getModelMeta,
+  getReviewThreshold,
+  getVoteModelMeta,
+} from '../data/models';
 
 function AnimatedNumber({ value, decimals = 1, suffix = '%' }) {
   const shouldReduceMotion = useReducedMotion();
@@ -42,10 +47,15 @@ export default function ResultsPanel({
   chip,
 }) {
   const shouldReduceMotion = useReducedMotion();
-  const { selectedModel } = useChip();
+  const { selectedModel, modelsInfo } = useChip();
   const activeModelVersion = result?.model_version || selectedModel;
   const modelMeta = getModelMeta(activeModelVersion);
   const isEnsemble = modelMeta.hasEnsembleVotes;
+  const v3Weights = modelsInfo?.v3?.weights || DEFAULT_V3_WEIGHTS;
+  const dynamicThreshold =
+    result?.review_threshold ??
+    (activeModelVersion === 'v3' ? modelsInfo?.v3?.review_threshold : null) ??
+    getReviewThreshold(result, activeModelVersion);
 
   // Standby state: Target loaded but unclassified
   if (!result && !loading) {
@@ -111,17 +121,23 @@ export default function ResultsPanel({
       {/* ── Primary Verdict Header ── */}
       <div className="flex items-start justify-between gap-3 border-b border-rule pb-3.5">
         <div className="space-y-1">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <span className="text-xs font-medium text-muted">
               Primary classification
             </span>
             <span className="badge text-xs text-ink-2">
-              {result.model_version === 'v3'
-                ? 'Ensemble (v3)'
-                : result.model_version === 'v2'
-                  ? 'Ensemble (v2)'
-                  : 'ResNet50 (v1)'}
+              {modelMeta.badgeLabel}
             </span>
+            {isEnsemble && result.needs_review === true && (
+              <span className="badge bg-accent-soft border-accent text-accent font-medium">
+                Needs Analyst Review
+              </span>
+            )}
+            {isEnsemble && result.needs_review === false && (
+              <span className="badge badge-ok font-medium">
+                Auto-Accepted
+              </span>
+            )}
           </div>
 
           <h2 className="text-xl font-medium text-ink">
@@ -147,8 +163,8 @@ export default function ResultsPanel({
         </div>
       </div>
 
-      {/* ── Needs Human Review State ── */}
-      {result.needs_review && (
+      {/* ── Selective Triage Banner: Needs Analyst Review vs Auto-Accepted ── */}
+      {result.needs_review === true && (
         <div
           role="alert"
           className="p-3.5 rounded-pill bg-accent-soft border border-accent text-ink flex items-start gap-3"
@@ -169,57 +185,86 @@ export default function ResultsPanel({
           <div className="space-y-1">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="font-medium text-sm text-accent">
-                Needs human review
+                Needs Analyst Review
               </span>
               <span className="badge num text-accent border-rule-2">
-                Threshold {getReviewThreshold(result, activeModelVersion)}
+                Threshold {dynamicThreshold}
               </span>
             </div>
             <p className="text-xs text-ink-2 leading-relaxed">
-              Confidence ({(result.confidence * 100).toFixed(1)}%) falls below the selective review threshold ({getReviewThreshold(result, activeModelVersion)}). Target signature is ambiguous and requires human inspection.
+              Confidence ({(result.confidence * 100).toFixed(1)}%) falls below the selective review threshold ({dynamicThreshold}). Target signature is flagged for analyst verification.
             </p>
           </div>
         </div>
       )}
 
-      {/* ── Per-Model Votes for v2 / v3 Ensemble ── */}
+      {result.needs_review === false && (
+        <div
+          role="status"
+          className="px-3.5 py-2.5 rounded-pill bg-ok-soft border border-ok/35 text-ink flex items-center justify-between gap-2 text-xs"
+        >
+          <span className="font-medium text-ok flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full bg-ok shrink-0" aria-hidden="true" />
+            Auto-Accepted ({(result.confidence * 100).toFixed(1)}% &ge; {dynamicThreshold} gate)
+          </span>
+          <span className="text-muted">High-confidence automated pass</span>
+        </div>
+      )}
+
+      {/* ── Per-Model Votes & Meta-Learner Weights for v2 / v3 Ensemble ── */}
       {result.models && (
         <div className="space-y-2 pt-1 border-t border-rule">
           <div className="flex items-center justify-between text-xs text-muted">
-            <span className="font-medium text-ink-2">Ensemble model votes (v2)</span>
+            <span className="font-medium text-ink-2">
+              {activeModelVersion === 'v3'
+                ? '6-Model Hybrid Vote Breakdown (v3)'
+                : `Ensemble model votes (${activeModelVersion})`}
+            </span>
             <span>8-view TTA calibrated</span>
           </div>
-          <div
-            className={`console-panels text-xs ${
-              Object.keys(result.models).length > 2 ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2'
-            }`}
-          >
-            {Object.entries(result.models).map(([name, vote]) => {
-              const vm = getVoteModelMeta(name);
-              const voteIceberg = (vote?.probability_iceberg ?? 0) >= 0.5;
-              return (
-                <div key={name} className="p-3 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-ink-2 font-medium truncate" title={vm.label}>
-                      {vm.shortLabel}
+          <div className="bg-paper-3 border border-rule rounded-pill divide-y divide-rule text-xs overflow-hidden">
+            {Object.entries(result.models)
+              .sort(([a], [b]) => (v3Weights[b] ?? 0) - (v3Weights[a] ?? 0))
+              .map(([name, vote]) => {
+                const vm = getVoteModelMeta(name);
+                const prob = vote?.probability_iceberg ?? 0;
+                const voteIceberg = prob >= 0.5;
+                const weightVal =
+                  activeModelVersion === 'v3'
+                    ? v3Weights[name]
+                    : 0.5;
+                return (
+                  <div key={name} className="px-3 py-2 flex items-center gap-2.5">
+                    <div className="w-28 sm:w-32 shrink-0">
+                      <div className="text-ink font-medium truncate" title={vm.label}>
+                        {vm.shortLabel}
+                      </div>
+                      <div className="text-[11px] text-muted truncate">
+                        {vm.subtitle}
+                        {weightVal != null ? ` · Wt ${Number(weightVal).toFixed(3)}` : ''}
+                      </div>
+                    </div>
+
+                    <span className={`badge shrink-0 ${voteIceberg ? 'badge-iceberg' : 'badge-ship'}`}>
+                      {voteIceberg ? 'Iceberg' : 'Ship'}
                     </span>
-                    <span className={`badge ${voteIceberg ? 'badge-iceberg' : 'badge-ship'}`}>
-                      {voteIceberg ? 'Iceberg' : 'Vessel'}
-                    </span>
+
+                    <div className="flex-1 h-1.5 bg-paper-2 rounded-full overflow-hidden border border-rule">
+                      <div
+                        className={`h-full origin-left ${voteIceberg ? 'bg-accent' : 'bg-cool'}`}
+                        style={{ width: `${Math.max(4, prob * 100).toFixed(1)}%` }}
+                      />
+                    </div>
+
+                    <div className="w-16 text-right shrink-0">
+                      <div className="num font-medium text-ink">{(prob * 100).toFixed(1)}%</div>
+                      <div className="num text-[10px] text-muted">
+                        raw {((vote?.raw_tta_probability ?? 0) * 100).toFixed(0)}%
+                      </div>
+                    </div>
                   </div>
-                  <div className="flex items-baseline justify-between">
-                    <span className="text-muted">P(Iceberg)</span>
-                    <span className="num font-medium text-ink">
-                      {((vote?.probability_iceberg ?? 0) * 100).toFixed(1)}%
-                    </span>
-                  </div>
-                  <div className="num text-xs text-muted flex justify-between">
-                    <span>Raw {((vote?.raw_tta_probability ?? 0) * 100).toFixed(1)}%</span>
-                    <span>Spread ±{vote?.orientation_spread?.toFixed(2) ?? '0.00'}</span>
-                  </div>
-                </div>
-              );
-            })}
+                );
+              })}
           </div>
         </div>
       )}

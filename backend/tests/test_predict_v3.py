@@ -298,3 +298,141 @@ def test_v3_is_available_false_when_convnext_missing_falls_back_to_v2(monkeypatc
     (tmp_path / "convnext.onnx").unlink()
     assert SARClassifierV3.is_available() is False
     assert predict_module.resolve_default_model() == "v2"
+
+
+def test_ort_session_options_helper(monkeypatch, tmp_path):
+    """Verify create_ort_session applies tuned graph, memory, thread, and spin options."""
+    import onnxruntime as ort
+    from ort_utils import create_ort_session
+
+    captured = {}
+
+    class _MockFactory:
+        def __call__(self, path, sess_options=None, providers=None):
+            captured["path"] = path
+            captured["sess_options"] = sess_options
+            captured["providers"] = providers
+            return "mock_session"
+
+    monkeypatch.setenv("ORT_INTRA_OP_THREADS", "1")
+    out = create_ort_session(tmp_path / "dummy.onnx", session_factory=_MockFactory())
+    assert out == "mock_session"
+    so = captured["sess_options"]
+    assert captured["providers"] == ["CPUExecutionProvider"]
+    assert so.graph_optimization_level == ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    assert so.execution_mode == ort.ExecutionMode.ORT_SEQUENTIAL
+    assert so.enable_mem_pattern is True
+    assert so.enable_mem_reuse is True
+    assert so.inter_op_num_threads == 1
+    assert so.intra_op_num_threads == 1
+
+
+def test_v3_parallel_vs_sequential_parity_semaphore_and_optional_angle(monkeypatch, tmp_path):
+    """Verify parallel/sequential output parity, semaphore throttling, and optional inc_angle."""
+    cfg = _sample_v3_config()
+    _write_stub_v3_dir(tmp_path, cfg)
+    monkeypatch.setattr(inference_v3, "MODELS_DIR", tmp_path)
+    monkeypatch.setenv("MAX_CONCURRENT_INFERENCE", "2")
+    _reset_v3_singleton()
+
+    active_calls = 0
+    peak_calls = 0
+    call_lock = threading.Lock()
+
+    class _FakeInput:
+        name = "sar_image_input"
+
+    class _TrackingSession:
+        def __init__(self, path, *args, **kwargs):
+            self.fn = Path(path).name
+
+        def get_inputs(self):
+            return [_FakeInput()]
+
+        def run(self, _out, _feeds):
+            nonlocal active_calls, peak_calls
+            if self.fn == "convnext.onnx":
+                with call_lock:
+                    active_calls += 1
+                    peak_calls = max(peak_calls, active_calls)
+                time.sleep(0.03)
+                with call_lock:
+                    active_calls -= 1
+            if self.fn.startswith("small_f"):
+                return [np.full((8,), 1.0, dtype=np.float32)]
+            if self.fn == "convnext.onnx":
+                return [np.full((8,), 1.5, dtype=np.float32)]
+            if self.fn == "densenet.onnx":
+                return [np.full((8,), 0.6, dtype=np.float32)]
+            if self.fn == "v2_eff.onnx":
+                return [np.full((8, 1), 0.85, dtype=np.float32)]
+            if self.fn == "v2_cnn.onnx":
+                return [np.full((8, 1), 0.40, dtype=np.float32)]
+            raise AssertionError(self.fn)
+
+    class _FakeBooster:
+        def load_model(self, _path):
+            pass
+
+        def predict(self, _dmat, output_margin=False):
+            return np.array([-0.2], dtype=np.float32)
+
+    monkeypatch.setattr(inference_v3.ort, "InferenceSession", _TrackingSession)
+    monkeypatch.setattr(inference_v3.xgb, "Booster", _FakeBooster)
+
+    try:
+        b1, b2 = _chip_arrays(seed=11)
+        monkeypatch.setenv("V3_PARALLEL_EXEC", "0")
+        seq_out = SARClassifierV3.predict(b1, b2, inc_angle=None)
+        monkeypatch.setenv("V3_PARALLEL_EXEC", "1")
+        monkeypatch.setenv("V3_PARALLEL_WORKERS", "4")
+        par_out = SARClassifierV3.predict(b1, b2, inc_angle=None)
+        assert seq_out == par_out
+
+        # Concurrent predict calls must be bounded by MAX_CONCURRENT_INFERENCE=2
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            futs = [pool.submit(SARClassifierV3.predict, b1, b2, None) for _ in range(5)]
+            for f in futs:
+                assert f.result() == par_out
+        assert peak_calls <= 2
+
+        # Router optional inc_angle: works for v3/v2, rejects v1 with 400
+        monkeypatch.setattr(predict_module, "log_prediction", lambda **kw: None)
+        monkeypatch.setattr(predict_module.SARClassifierV3, "is_available", lambda: True)
+        monkeypatch.setattr(predict_module.SARClassifierV3, "predict", lambda *a, **k: par_out)
+        r_no_ang = client.post("/api/predict", json={"band_1": b1, "band_2": b2})
+        assert r_no_ang.status_code == 200
+        assert r_no_ang.json()["model_version"] == "v3"
+
+        r_v1_no_ang = client.post("/api/predict?model=v1", json={"band_1": b1, "band_2": b2})
+        assert r_v1_no_ang.status_code == 400
+        assert "inc_angle is required" in r_v1_no_ang.json()["detail"]
+    finally:
+        _reset_v3_singleton()
+
+
+def test_get_models_and_health_endpoints(monkeypatch, tmp_path):
+    """Verify GET /api/models returns availability, default model, and dynamic v3 config."""
+    cfg = _sample_v3_config()
+    cfg["nested_cv_metrics"] = {"full_accuracy": 0.91584, "full_auc": 0.97546}
+    _write_stub_v3_dir(tmp_path, cfg)
+    monkeypatch.setattr(inference_v3, "MODELS_DIR", tmp_path)
+    monkeypatch.setattr(predict_module.inference_v1, "MODEL_PATH", tmp_path / "missing_v1.onnx")
+    monkeypatch.setattr(predict_module.SARClassifierV2, "is_available", classmethod(lambda cls: True))
+
+    r_models = client.get("/api/models")
+    assert r_models.status_code == 200
+    body = r_models.json()
+    assert body["default_model"] == "v3"
+    assert body["available_models"] == ["v2", "v3"]
+    assert body["v3"]["uses_inc_angle"] is False
+    assert body["v3"]["review_threshold"] == pytest.approx(0.84)
+    assert body["v3"]["stack_mode"] == "logit_stack_l2"
+    assert body["v3"]["members"] == cfg["meta_learner"]["feature_order"]
+    assert body["v3"]["weights"]["convnext_tiny"] == pytest.approx(0.5)
+    assert body["v3"]["nested_cv_metrics"]["full_accuracy"] == pytest.approx(0.91584)
+
+    # Also validate batch endpoint rejects 51 chips and accepts omitted inc_angle on v3
+    b1, b2 = _chip_arrays(seed=3)
+    r_over = client.post("/api/predict/batch", json={"chips": [{"band_1": b1, "band_2": b2}] * 51})
+    assert r_over.status_code == 422

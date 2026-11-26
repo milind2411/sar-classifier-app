@@ -5,58 +5,69 @@
 
 export const DEFAULT_MODEL = 'v3';
 
+export const DEFAULT_V3_WEIGHTS = {
+  convnext_tiny: 0.467994,
+  xgb_angle_free: 0.275491,
+  v2_effv2s_lee: 0.164207,
+  small_cnn_raw: 0.120762,
+  densenet121_crop45: 0.103434,
+  v2_small_cnn_lee: 0.032987,
+};
+
+export const DEFAULT_V3_MEMBERS = Object.keys(DEFAULT_V3_WEIGHTS);
+
 export const MODEL_META = {
   v1: {
     id: 'v1',
     shortLabel: 'v1',
     pillLabel: 'v1 ResNet50',
     badgeLabel: 'ResNet50 (v1)',
-    title: 'ResNet50 (v1)',
+    title: 'ResNet50 Diagnostic (v1)',
     fullName: 'Dual-Branch ResNet50 Fusion Model (v1)',
-    archSummary: 'Dual-branch ResNet50 + incidence angle branch (legacy)',
+    archSummary: 'Dual-branch ResNet50 + incidence angle branch (diagnostic baseline)',
     usesIncAngle: true,
     hasEnsembleVotes: false,
     hasSelectiveReview: false,
     defaultReviewThreshold: null,
     evalNotice: 'Evaluating ResNet50 neural branch and GLCM textures',
     speedNotice: '',
-    selectorTitle: 'ResNet50 (v1): Legacy dual-branch fusion model using SAR image + incidence angle',
+    selectorTitle: 'ResNet50 Diagnostic (v1): Legacy dual-branch fusion model using SAR image + incidence angle',
   },
   v2: {
     id: 'v2',
     shortLabel: 'v2',
-    pillLabel: 'v2 Ensemble',
-    badgeLabel: 'Ensemble (v2)',
-    title: 'Ensemble (v2)',
-    fullName: 'Image-Only Ensemble Model (v2: EfficientNetV2-S + Small CNN)',
+    pillLabel: 'v2 Lee Ensemble',
+    badgeLabel: 'Lee Ensemble (v2)',
+    title: 'Lee Ensemble (v2)',
+    fullName: 'Image-Only Lee Ensemble (v2: EfficientNetV2-S + Small CNN)',
     archSummary: 'EfficientNetV2-S + Small CNN with 7x7 Lee filtering & 8-view TTA',
     usesIncAngle: false,
     hasEnsembleVotes: true,
     hasSelectiveReview: true,
     defaultReviewThreshold: 0.825,
-    evalNotice: 'Evaluating v2 ensemble (EfficientNetV2-S and Small CNN with 8-view TTA)',
-    speedNotice: 'v2 mode applies 7x7 Lee speckle filtering and 8-view TTA (~5-7x slower per chip than v1).',
-    selectorTitle: 'Ensemble (v2): Image-only EfficientNetV2-S + Small CNN (7x7 Lee, TTA, selective review)',
+    evalNotice: 'Evaluating v2 Lee ensemble (EfficientNetV2-S and Small CNN with 8-view TTA)',
+    speedNotice: 'v2 mode applies 7x7 Lee speckle filtering and 8-view TTA (~0.25s per chip on CPU).',
+    selectorTitle: 'Lee Ensemble (v2): Angle-free EfficientNetV2-S + Small CNN (7x7 Lee, TTA, selective review)',
   },
   v3: {
     id: 'v3',
     shortLabel: 'v3',
-    pillLabel: 'v3 Ensemble',
-    badgeLabel: 'Ensemble (v3)',
-    title: 'Ensemble (v3)',
-    fullName: 'Angle-Free Hybrid Ensemble (v3: 6 Models + Logistic Stacking)',
+    pillLabel: 'v3 Hybrid Stack',
+    badgeLabel: 'Hybrid 6-Model Stack (v3)',
+    title: 'Hybrid 6-Model Stack (v3)',
+    fullName: 'Angle-Free Hybrid 6-Model Stack (v3)',
     archSummary: '6-model stack (ConvNeXt-Tiny, DenseNet121, Small CNN Raw, angle-free XGBoost, v2 EffNetV2-S & Small CNN)',
     usesIncAngle: false,
     hasEnsembleVotes: true,
     hasSelectiveReview: true,
     defaultReviewThreshold: 0.84,
-    evalNotice: 'Evaluating v3 6-model hybrid ensemble (raw/Lee CNNs + XGBoost with 8-view TTA)',
-    speedNotice: 'v3 mode runs 6-model 8-view TTA (~1.5s per chip on CPU) and ignores incidence angle.',
-    selectorTitle: 'Ensemble (v3): Angle-free 6-model hybrid stack (91.58% CV accuracy, 96.81% selective @ 83.9% coverage)',
+    evalNotice: 'Evaluating v3 6-model hybrid ensemble in parallel (raw/Lee CNNs + XGBoost with 8-view TTA)',
+    speedNotice: 'v3 mode executes the 6-model hybrid ensemble in parallel (~0.75s per chip on CPU) and ignores incidence angle.',
+    selectorTitle: 'Hybrid 6-Model Stack (v3): Angle-free 6-model stack (91.58% CV accuracy, 96.81% selective @ 83.9% coverage)',
   },
 };
 
-export const MODEL_OPTIONS = [MODEL_META.v1, MODEL_META.v2, MODEL_META.v3];
+export const MODEL_OPTIONS = [MODEL_META.v3, MODEL_META.v2, MODEL_META.v1];
 
 export const VOTE_MODEL_META = {
   small_cnn_raw: { label: 'Small CNN (Raw dB)', shortLabel: 'CNN Raw', subtitle: 'Unfiltered dB' },
