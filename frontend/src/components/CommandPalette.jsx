@@ -1,20 +1,25 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { motion, AnimatePresence } from 'framer-motion';
-import { useChip, SAMPLES } from '../context/ChipContext';
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { useChip } from '../context/ChipContext';
+import { MODEL_OPTIONS, getModelMeta } from '../data/models';
 
 export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
+  const shouldReduceMotion = useReducedMotion();
   const navigate = useNavigate();
   const location = useLocation();
   const {
     chip,
     loadSample,
+    sampleDatasets,
     handleClassify,
     handleRunComparison,
     handleGradcam,
     handleAngleSweep,
     handleExportReport,
     result,
+    selectedModel,
+    setSelectedModel,
   } = useChip();
 
   const [query, setQuery] = useState('');
@@ -22,7 +27,6 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
   const inputRef = useRef(null);
   const listRef = useRef(null);
 
-  // Focus input on open
   useEffect(() => {
     if (isOpen) {
       setQuery('');
@@ -31,13 +35,11 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
     }
   }, [isOpen]);
 
-  // Define commands list
   const commands = useMemo(() => {
     const items = [
-      // ── Navigation ──
       {
         id: 'nav-analysis',
-        category: 'NAVIGATION',
+        category: 'Navigation',
         title: 'Analysis Workstation',
         description: 'Primary single-target radar canvas, band inspector, and telemetry',
         shortcut: 'G A',
@@ -49,9 +51,9 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
       },
       {
         id: 'nav-batch',
-        category: 'NAVIGATION',
+        category: 'Navigation',
         title: 'Batch Processing Workstation',
-        description: 'High-throughput multi-target ATR analysis (up to 50 chips)',
+        description: 'Multi-target ATR analysis (up to 50 chips)',
         shortcut: 'G B',
         keywords: 'batch upload multi chips high throughput bulk',
         action: () => {
@@ -60,10 +62,22 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
         },
       },
       {
+        id: 'nav-scene',
+        category: 'Navigation',
+        title: 'Full Scene ATR Workstation',
+        description: 'Wide-area raster ingestion, CA-CFAR prescreening and target triage',
+        shortcut: 'G S',
+        keywords: 'scene cfar raster wide area surveillance prescreener triage',
+        action: () => {
+          navigate('/scene');
+          onClose();
+        },
+      },
+      {
         id: 'nav-analytics',
-        category: 'NAVIGATION',
+        category: 'Navigation',
         title: 'Telemetry & Prediction Analytics',
-        description: 'Historical audit KPIs, confidence distribution, and radar SNR telemetry',
+        description: 'Historical audit metrics, confidence distribution, and radar SNR telemetry',
         shortcut: 'G Y',
         keywords: 'analytics charts stats pie bar telemetry snr kpi trends audit distribution',
         action: () => {
@@ -73,11 +87,11 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
       },
       {
         id: 'nav-compare',
-        category: 'NAVIGATION',
-        title: 'Model Comparison',
-        description: 'ResNet50 Deep Learning vs. GLCM+XGBoost Baseline benchmark',
+        category: 'Navigation',
+        title: 'Model Comparison [ResNet50 (v1)]',
+        description: 'ResNet50 (v1) deep learning vs. GLCM + XGBoost baseline benchmark',
         shortcut: 'G C',
-        keywords: 'compare model xgboost benchmark glcm texture',
+        keywords: 'compare model xgboost benchmark glcm texture resnet v1',
         action: () => {
           navigate('/app');
           onClose();
@@ -85,11 +99,11 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
       },
       {
         id: 'nav-angle',
-        category: 'NAVIGATION',
-        title: 'Incidence Angle Sweep',
-        description: 'Counterfactual sensitivity curve across orbital angles (30°–46°)',
+        category: 'Navigation',
+        title: 'Incidence Angle Sweep [ResNet50 (v1)]',
+        description: 'Sensitivity curve across orbital angles (30 deg to 46 deg) using ResNet50 (v1)',
         shortcut: 'G S',
-        keywords: 'angle sweep sensitivity orbital curve geometry',
+        keywords: 'angle sweep sensitivity orbital curve geometry resnet v1',
         action: () => {
           navigate('/app');
           onClose();
@@ -97,7 +111,7 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
       },
       {
         id: 'nav-history',
-        category: 'NAVIGATION',
+        category: 'Navigation',
         title: 'Prediction Audit History',
         description: 'View audit log of past inferences and SNR telemetry',
         shortcut: 'G H',
@@ -109,9 +123,9 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
       },
       {
         id: 'nav-overview',
-        category: 'NAVIGATION',
+        category: 'Navigation',
         title: 'Project Overview',
-        description: 'Landing hero and core architecture blocks at a glance',
+        description: 'Landing overview and model evaluation disclosure',
         shortcut: 'G O',
         keywords: 'overview landing home summary hero',
         action: () => {
@@ -121,50 +135,26 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
       },
       {
         id: 'nav-about',
-        category: 'NAVIGATION',
+        category: 'Navigation',
         title: 'About & Technical Specifications',
-        description: 'Physical radar challenge, 4-stage pipeline, dataset provenance, and disclosures',
-        shortcut: 'G A',
+        description: 'Physical radar challenge, pipeline, dataset provenance, and disclosures',
+        shortcut: 'G I',
         keywords: 'about info specs architecture sentinel dataset physics disclosures',
         action: () => {
           navigate('/about');
           onClose();
         },
       },
-
-      // ── Ground-Truth Sample Targets ──
-      ...SAMPLES.map((sample) => {
-        const isShip = sample.class === 'ship';
-        return {
-          id: `sample-${sample.id}`,
-          category: 'SAMPLE TARGETS',
-          title: `Load ${sample.label}`,
-          description: isShip
-            ? `Verified Kaggle ground-truth surface vessel (${sample.id})`
-            : `Verified Kaggle ground-truth glacial iceberg (${sample.id})`,
-          shortcut: isShip ? 'SHIP' : 'ICE',
-          keywords: `sample target load ${sample.id} ${sample.label} ${sample.class}`,
-          action: () => {
-            loadSample(sample.id);
-            if (location.pathname !== '/app') {
-              navigate('/app');
-            }
-            onClose();
-          },
-        };
-      }),
-
-      // ── Actions ──
       {
         id: 'action-classify',
-        category: 'ACTIONS',
+        category: 'Actions',
         title: 'Run Target Classification',
         description: chip
-          ? `Classify target "${chip.name || 'loaded chip'}" with primary model`
+          ? `Classify target "${chip.name || 'loaded chip'}" with active model (${getModelMeta(selectedModel).pillLabel})`
           : 'Requires a chip to be loaded first',
         disabled: !chip,
-        shortcut: '↵',
-        keywords: 'classify predict run inference model evaluate',
+        shortcut: 'Enter',
+        keywords: 'classify predict run inference model evaluate v1 v2 v3',
         action: () => {
           if (chip) {
             handleClassify();
@@ -174,15 +164,57 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
         },
       },
       {
+        id: 'action-select-v1',
+        category: 'Model selection',
+        title: 'Select Model: ResNet50 (v1)',
+        description: selectedModel === 'v1'
+          ? 'Active: dual-branch ResNet50 fusion with incidence angle'
+          : 'Switch active classification model to v1 ResNet50',
+        shortcut: 'M 1',
+        keywords: 'model v1 resnet50 switch select dual branch angle',
+        action: () => {
+          setSelectedModel('v1');
+          onClose();
+        },
+      },
+      {
+        id: 'action-select-v2',
+        category: 'Model selection',
+        title: 'Select Model: Ensemble (v2)',
+        description: selectedModel === 'v2'
+          ? 'Active: image-only ensemble (EfficientNetV2-S + Small CNN, review threshold)'
+          : 'Switch active classification model to v2 image-only ensemble',
+        shortcut: 'M 2',
+        keywords: 'model v2 ensemble effv2s small cnn tta review threshold switch',
+        action: () => {
+          setSelectedModel('v2');
+          onClose();
+        },
+      },
+      {
+        id: 'action-select-v3',
+        category: 'Model selection',
+        title: 'Select Model: Ensemble (v3)',
+        description: selectedModel === 'v3'
+          ? 'Active: angle-free 6-model hybrid ensemble (CNNs + XGBoost + logistic stacking)'
+          : 'Switch active classification model to v3 angle-free hybrid ensemble',
+        shortcut: 'M 3',
+        keywords: 'model v3 ensemble hybrid convnext densenet small cnn xgboost stack tta review threshold switch',
+        action: () => {
+          setSelectedModel('v3');
+          onClose();
+        },
+      },
+      {
         id: 'action-compare',
-        category: 'ACTIONS',
-        title: 'Benchmark Both Models (Compare)',
+        category: 'Actions',
+        title: 'Benchmark Models (Compare) [ResNet50 (v1)]',
         description: chip
-          ? 'Run ResNet50 and XGBoost simultaneously with consensus telemetry'
+          ? 'Run ResNet50 (v1) and XGBoost simultaneously with consensus telemetry'
           : 'Requires a chip to be loaded first',
         disabled: !chip,
         shortcut: 'CMP',
-        keywords: 'compare benchmark duel consensus resnet xgboost',
+        keywords: 'compare benchmark duel consensus resnet xgboost v1',
         action: () => {
           if (chip) {
             handleRunComparison();
@@ -193,14 +225,14 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
       },
       {
         id: 'action-gradcam',
-        category: 'ACTIONS',
-        title: 'Generate Grad-CAM Attention Map',
+        category: 'Actions',
+        title: 'Generate Grad-CAM Attention Map [ResNet50 (v1)]',
         description: chip
-          ? 'Compute spatial attribution heatmap on conv3_block4_3_conv'
+          ? 'Compute spatial attribution heatmap on ResNet50 (v1) conv3_block4_3_conv'
           : 'Requires a chip to be loaded first',
         disabled: !chip,
         shortcut: 'XAI',
-        keywords: 'gradcam explainability heatmap attention xai explain',
+        keywords: 'gradcam explainability heatmap attention xai explain resnet v1',
         action: () => {
           if (chip) {
             handleGradcam();
@@ -211,14 +243,14 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
       },
       {
         id: 'action-sweep',
-        category: 'ACTIONS',
-        title: 'Run Incidence Angle Sweep',
+        category: 'Actions',
+        title: 'Run Incidence Angle Sweep [ResNet50 (v1)]',
         description: chip
-          ? 'Simulate classification response across 30° to 46°'
+          ? 'Simulate ResNet50 (v1) response across 30 deg to 46 deg (v2/v3 ignore angle)'
           : 'Requires a chip to be loaded first',
         disabled: !chip,
         shortcut: 'SWP',
-        keywords: 'angle sweep sensitivity simulation curve',
+        keywords: 'angle sweep sensitivity simulation curve resnet v1',
         action: () => {
           if (chip) {
             handleAngleSweep();
@@ -229,10 +261,10 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
       },
       {
         id: 'action-export',
-        category: 'ACTIONS',
+        category: 'Actions',
         title: 'Export ATR Classification Report',
         description: result
-          ? 'Download standardized Maritime Assessment Brief (.txt)'
+          ? 'Download classification summary (.txt)'
           : 'Requires completed classification result',
         disabled: !result,
         shortcut: 'EXP',
@@ -244,15 +276,29 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
           }
         },
       },
+      ...(sampleDatasets || []).map((s) => ({
+        id: `sample-${s.id}`,
+        category: 'Datasets',
+        title: `Load ${s.title}`,
+        description: `${s.target_type === 'iceberg' ? 'Iceberg' : 'Ship'} | angle ${s.inc_angle}° | ${s.scenario}`,
+        shortcut: s.target_type === 'iceberg' ? 'ICE' : 'SHP',
+        keywords: `sample target dataset ${s.target_type} ${s.title} ${s.tags?.join(' ')} ${s.scenario}`,
+        action: () => {
+          loadSample(s.id);
+          if (location.pathname !== '/app') navigate('/app');
+          onClose();
+        },
+      })),
     ];
 
     return items;
   }, [
     chip,
     result,
+    sampleDatasets,
+    loadSample,
     location.pathname,
     navigate,
-    loadSample,
     handleClassify,
     handleRunComparison,
     handleGradcam,
@@ -260,9 +306,10 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
     handleExportReport,
     onClose,
     onOpenHistory,
+    selectedModel,
+    setSelectedModel,
   ]);
 
-  // Filter commands by search query
   const filteredCommands = useMemo(() => {
     if (!query.trim()) return commands;
     const q = query.toLowerCase().trim();
@@ -275,22 +322,19 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
     });
   }, [commands, query]);
 
-  // Ensure selectedIndex is in bounds
   useEffect(() => {
     setSelectedIndex(0);
   }, [query]);
 
-  // Scroll active item into view
   useEffect(() => {
     if (listRef.current) {
       const activeEl = listRef.current.querySelector('[data-selected="true"]');
       if (activeEl) {
-        activeEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        activeEl.scrollIntoView({ block: 'nearest', behavior: shouldReduceMotion ? 'auto' : 'smooth' });
       }
     }
-  }, [selectedIndex]);
+  }, [selectedIndex, shouldReduceMotion]);
 
-  // Keyboard navigation
   const handleKeyDown = (e) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -314,33 +358,31 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
     <AnimatePresence>
       {isOpen && (
         <div className="fixed inset-0 z-50 flex items-start justify-center pt-20 px-4 sm:px-6">
-          {/* Backdrop */}
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.15 }}
+            transition={{ duration: shouldReduceMotion ? 0 : 0.14 }}
             onClick={onClose}
-            className="fixed inset-0 bg-black/75 backdrop-blur-md"
+            aria-hidden="true"
+            className="fixed inset-0 bg-overlay"
           />
 
-          {/* Modal Panel */}
           <motion.div
             role="dialog"
             aria-modal="true"
             aria-label="Command palette"
-            initial={{ opacity: 0, scale: 0.96, y: -8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: -8 }}
-            transition={{ duration: 0.18, ease: 'easeOut' }}
-            className="relative z-10 w-full max-w-2xl bg-slate-950/90 border border-white/15 rounded-2xl shadow-2xl shadow-black/80 overflow-hidden backdrop-blur-xl"
+            initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: -6 }}
+            transition={{ duration: shouldReduceMotion ? 0 : 0.15, ease: 'easeOut' }}
+            className="relative z-10 w-full max-w-2xl bg-paper-2 border border-rule-2 rounded-md overflow-hidden"
             onKeyDown={handleKeyDown}
           >
-            {/* Search Input Bar */}
-            <div className="flex items-center gap-3 px-4 py-3.5 border-b border-white/10 bg-white/[0.02]">
+            <div className="flex items-center gap-3 px-4 py-3.5 border-b border-rule bg-paper-3">
               <svg
                 xmlns="http://www.w3.org/2000/svg"
-                className="w-5 h-5 text-accent shrink-0"
+                className="w-5 h-5 text-cool shrink-0"
                 fill="none"
                 viewBox="0 0 24 24"
                 stroke="currentColor"
@@ -357,32 +399,30 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
                 onChange={(e) => setQuery(e.target.value)}
                 aria-label="Command palette search input"
                 placeholder="Type a command, route, or target name..."
-                className="w-full bg-transparent text-sm text-white placeholder:text-white/40 focus:outline-none font-mono"
+                className="w-full bg-transparent text-sm text-ink placeholder:text-muted focus:outline-none focus-visible:outline-none font-mono"
               />
 
-
               {chip && (
-                <span className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-accent/10 border border-accent/20 text-[10px] font-mono text-accent shrink-0">
-                  <span className="w-1.5 h-1.5 rounded-full bg-accent animate-pulse" />
-                  {chip.name || 'Chip Loaded'}
+                <span className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-cool-soft border border-cool/30 text-xs font-mono text-cool shrink-0">
+                  {chip.name || 'Chip loaded'}
                 </span>
               )}
 
-              <kbd
+              <button
+                type="button"
                 onClick={onClose}
-                className="text-[10px] font-mono px-2 py-0.5 rounded bg-white/10 text-white/50 border border-white/10 hover:text-white hover:bg-white/20 cursor-pointer transition-colors shrink-0"
+                className="text-xs px-2 py-0.5 rounded bg-paper-2 text-muted border border-rule hover:text-ink transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-cool active:translate-y-px shrink-0 cursor-pointer"
               >
                 ESC
-              </kbd>
+              </button>
             </div>
 
-            {/* Command List */}
             <div
               ref={listRef}
-              className="max-h-[380px] overflow-y-auto p-2 divide-y divide-white/5 scrollbar-thin scrollbar-thumb-white/10"
+              className="max-h-[380px] overflow-y-auto p-2 divide-y divide-rule"
             >
               {filteredCommands.length === 0 ? (
-                <div className="py-12 text-center text-muted text-xs font-mono">
+                <div className="py-12 text-center text-muted text-xs">
                   No commands match &ldquo;{query}&rdquo;
                 </div>
               ) : (
@@ -397,23 +437,23 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
                       onClick={() => !cmd.disabled && cmd.action()}
                       onMouseEnter={() => setSelectedIndex(idx)}
                       className={`
-                        w-full text-left px-3 py-2.5 rounded-xl transition-all duration-100 flex items-center justify-between gap-3 group
-                        ${cmd.disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}
+                        w-full text-left px-3 py-2.5 rounded-md transition-colors duration-100 flex items-center justify-between gap-3 group focus-visible:outline focus-visible:outline-2 focus-visible:outline-cool active:translate-y-px disabled:opacity-40 disabled:cursor-not-allowed
+                        ${cmd.disabled ? 'cursor-not-allowed' : 'cursor-pointer'}
                         ${isSelected
-                          ? 'bg-accent/15 border border-accent/30 text-white shadow-glow-sm'
-                          : 'hover:bg-white/[0.04] border border-transparent text-white/80'
+                          ? 'bg-cool-soft border border-cool/40 text-ink'
+                          : 'hover:bg-paper-3 border border-transparent text-ink-2'
                         }
                       `}
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-white/40 shrink-0">
+                        <span className="text-xs font-mono px-1.5 py-0.5 rounded bg-paper-3 border border-rule text-muted shrink-0">
                           {cmd.category}
                         </span>
                         <div className="min-w-0">
-                          <p className="text-xs font-medium text-white group-hover:text-accent transition-colors truncate">
+                          <p className="text-xs font-medium text-ink group-hover:text-cool transition-colors truncate">
                             {cmd.title}
                           </p>
-                          <p className="text-[11px] text-muted truncate mt-0.5">
+                          <p className="text-xs text-muted truncate mt-0.5">
                             {cmd.description}
                           </p>
                         </div>
@@ -421,12 +461,9 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
 
                       <div className="flex items-center gap-2 shrink-0">
                         {cmd.shortcut && (
-                          <kbd className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/5 text-white/40 border border-white/10">
+                          <kbd className="text-xs font-mono px-1.5 py-0.5 rounded bg-paper-3 text-muted border border-rule">
                             {cmd.shortcut}
                           </kbd>
-                        )}
-                        {isSelected && !cmd.disabled && (
-                          <span className="text-accent text-xs">↵</span>
                         )}
                       </div>
                     </button>
@@ -435,15 +472,14 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
               )}
             </div>
 
-            {/* Footer hints */}
-            <div className="px-4 py-2 bg-slate-900/60 border-t border-white/5 flex items-center justify-between text-[11px] font-mono text-white/40">
+            <div className="px-4 py-2 bg-paper-3 border-t border-rule flex items-center justify-between text-xs text-muted">
               <div className="flex items-center gap-3">
-                <span>↑↓ Navigate</span>
-                <span>↵ Execute</span>
-                <span>ESC Close</span>
+                <span>Arrows: navigate</span>
+                <span>Enter: execute</span>
+                <span>Esc: close</span>
               </div>
-              <span className="text-[10px] text-accent/70">
-                S1-ATR Analysis Console
+              <span className="text-cool">
+                SAR Vision Console
               </span>
             </div>
           </motion.div>

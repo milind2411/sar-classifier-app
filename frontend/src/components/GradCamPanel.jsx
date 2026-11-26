@@ -3,11 +3,38 @@ import { motion, useReducedMotion } from 'framer-motion';
 import { heatmapToImageData } from '../colormap';
 import SplitCurtainViewer from './SplitCurtainViewer';
 
+function HeatmapLegendBar({ colormap }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas) return;
+    const ramp = Array.from({ length: 75 }, () =>
+      Array.from({ length: 75 }, (_, x) => x / 74),
+    );
+    const imgData = heatmapToImageData(ramp, colormap);
+    const off = document.createElement('canvas');
+    off.width = 75;
+    off.height = 75;
+    off.getContext('2d').putImageData(imgData, 0, 0);
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(off, 0, 0, canvas.width, canvas.height);
+  }, [colormap]);
+
+  return (
+    <canvas
+      ref={ref}
+      width={300}
+      height={8}
+      role="img"
+      aria-label={`Grad-CAM ${colormap} attention colorbar from 0% to 100%`}
+      className="w-full h-2 rounded-sm border border-rule bg-paper-3 block"
+    />
+  );
+}
+
 /**
  * Dedicated Grad-CAM Explainability Panel.
- * Renders the 75×75 spatial attention activation map on its own standalone 300×300 canvas
- * with selectable colormaps (Turbo, Inferno, Jet), crisp vs smooth rendering,
- * colorbar scale, pixel-level activation inspection, and interactive split-curtain wipe.
  */
 export default function GradCamPanel({
   heatmap,
@@ -24,7 +51,6 @@ export default function GradCamPanel({
   const [mode, setMode] = useState('standalone'); // 'standalone' | 'curtain'
   const [hoverInfo, setHoverInfo] = useState(null);
 
-  // Compute peak and average attention stats
   const stats = useMemo(() => {
     if (!heatmap) return { min: 0, max: 0, mean: 0 };
     let min = Infinity;
@@ -47,7 +73,6 @@ export default function GradCamPanel({
     };
   }, [heatmap]);
 
-  // Render heatmap to canvas
   useEffect(() => {
     if (!heatmap) return;
     const canvas = canvasRef.current;
@@ -57,8 +82,7 @@ export default function GradCamPanel({
     const imgData = heatmapToImageData(heatmap, colormap);
 
     const offscreen = new OffscreenCanvas(75, 75);
-    const offCtx = offscreen.getContext('2d');
-    offCtx.putImageData(imgData, 0, 0);
+    offscreen.getContext('2d').putImageData(imgData, 0, 0);
 
     ctx.imageSmoothingEnabled = smooth;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -95,35 +119,45 @@ export default function GradCamPanel({
 
   return (
     <motion.div
-      initial={shouldReduceMotion ? false : { opacity: 0, scale: 0.96, y: 12 }}
-      animate={{ opacity: 1, scale: 1, y: 0 }}
-      exit={shouldReduceMotion ? false : { opacity: 0, scale: 0.96, y: 12 }}
-      transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
-      className="glass-panel p-6 space-y-4 border border-accent/30"
+      initial={shouldReduceMotion ? false : { opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={shouldReduceMotion ? false : { opacity: 0, y: 8 }}
+      transition={{ duration: 0.22 }}
+      className="console-panel p-5 space-y-4"
     >
       {/* Header */}
-      <div className="flex items-start justify-between">
+      <div className="flex items-start justify-between gap-2">
         <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-lg font-semibold text-white/90">Grad-CAM Spatial Attention</h2>
-            <span className="badge bg-accent/15 text-accent border border-accent/30 text-[11px] font-mono">
-              {layerName}
-            </span>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h2 className="text-base font-medium text-ink">Grad-CAM spatial attention</h2>
+            <code className="badge font-mono text-cool">{layerName}</code>
           </div>
           <p className="text-muted text-xs mt-0.5">
-            Explaining predicted <span className={isIceberg ? 'text-danger font-semibold' : 'text-accent font-semibold'}>
+            Explaining predicted{' '}
+            <span className={isIceberg ? 'text-accent font-medium' : 'text-cool font-medium'}>
               {isIceberg ? 'Iceberg' : 'Ship'}
-            </span> ({((confidence || 0) * 100).toFixed(1)}% confidence)
+            </span>{' '}
+            (<span className="num">{((confidence || 0) * 100).toFixed(1)}%</span> confidence)
           </p>
         </div>
         {onClose && (
           <button
             type="button"
             onClick={onClose}
-            className="text-white/40 hover:text-white transition-colors p-1 rounded-lg hover:bg-white/5 text-sm"
+            aria-label="Dismiss Grad-CAM"
+            className="text-muted hover:text-ink transition-colors duration-micro p-1.5 rounded-pill hover:bg-paper-3 cursor-pointer"
             title="Dismiss Grad-CAM"
           >
-            <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <svg
+              className="w-4 h-4"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
               <line x1="18" y1="6" x2="6" y2="18" />
               <line x1="6" y1="6" x2="18" y2="18" />
             </svg>
@@ -131,18 +165,17 @@ export default function GradCamPanel({
         )}
       </div>
 
-      {/* Control Bar: View Mode, Colormap & Smoothing */}
+      {/* Control Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        {/* Mode Switcher */}
         {band1 && band2 && (
-          <div className="flex items-center gap-1 bg-white/[0.04] p-1 rounded-xl border border-white/10">
+          <div className="flex items-center gap-1 bg-paper-3 p-1 rounded-pill border border-rule">
             <button
               type="button"
               onClick={() => setMode('standalone')}
-              className={`px-2.5 py-1 rounded-lg font-medium transition-all ${
+              className={`px-2.5 py-1 rounded-pill font-medium transition-colors duration-micro cursor-pointer ${
                 mode === 'standalone'
-                  ? 'bg-accent/20 text-accent font-semibold shadow-glow-sm'
-                  : 'text-white/60 hover:text-white'
+                  ? 'bg-cool-soft text-cool'
+                  : 'text-muted hover:text-ink'
               }`}
             >
               Standalone CAM
@@ -150,18 +183,18 @@ export default function GradCamPanel({
             <button
               type="button"
               onClick={() => setMode('curtain')}
-              className={`px-2.5 py-1 rounded-lg font-medium transition-all ${
+              className={`px-2.5 py-1 rounded-pill font-medium transition-colors duration-micro cursor-pointer ${
                 mode === 'curtain'
-                  ? 'bg-amber-500/20 text-amber-300 font-semibold shadow-glow-sm'
-                  : 'text-white/60 hover:text-white'
+                  ? 'bg-accent-soft text-accent'
+                  : 'text-muted hover:text-ink'
               }`}
             >
-              Split-Curtain Wipe
+              Split-curtain wipe
             </button>
           </div>
         )}
 
-        <div className="flex items-center gap-1 bg-white/[0.04] p-1 rounded-xl border border-white/10">
+        <div className="flex items-center gap-1 bg-paper-3 p-1 rounded-pill border border-rule">
           {[
             { id: 'turbo', label: 'Turbo' },
             { id: 'inferno', label: 'Inferno' },
@@ -171,10 +204,10 @@ export default function GradCamPanel({
               key={cm.id}
               type="button"
               onClick={() => setColormap(cm.id)}
-              className={`px-2 py-1 rounded-lg font-medium transition-all ${
+              className={`px-2.5 py-1 rounded-pill font-medium transition-colors duration-micro cursor-pointer ${
                 colormap === cm.id
-                  ? 'bg-accent/20 text-accent font-semibold shadow-glow-sm'
-                  : 'text-white/60 hover:text-white'
+                  ? 'bg-paper-2 text-ink border border-rule-2'
+                  : 'text-muted hover:text-ink border border-transparent'
               }`}
             >
               {cm.label}
@@ -186,19 +219,19 @@ export default function GradCamPanel({
           <button
             type="button"
             onClick={() => setSmooth((prev) => !prev)}
-            className={`px-2.5 py-1 rounded-xl border transition-all ${
+            className={`px-2.5 py-1 rounded-pill border transition-colors duration-micro cursor-pointer ${
               smooth
-                ? 'bg-white/10 text-white border-white/30'
-                : 'bg-white/[0.03] text-white/60 border-white/10 hover:text-white'
+                ? 'bg-paper-2 text-ink border-rule-2'
+                : 'bg-paper-3 text-muted border-rule hover:text-ink'
             }`}
           >
-            {smooth ? 'Contour' : '75×75 Grid'}
+            {smooth ? 'Contour' : '75 × 75 grid'}
           </button>
         )}
       </div>
 
-      {/* Render selected mode */}
-      <div className="flex flex-col items-center gap-2">
+      {/* Canvas & Scale */}
+      <div className="flex flex-col items-center gap-2.5">
         {mode === 'curtain' && band1 && band2 ? (
           <SplitCurtainViewer
             band1={band1}
@@ -208,7 +241,7 @@ export default function GradCamPanel({
           />
         ) : (
           <div className="flex flex-col items-center gap-2">
-            <div className="chip-canvas-container shadow-glow relative group">
+            <div className="chip-canvas-container relative">
               <canvas
                 ref={canvasRef}
                 role="img"
@@ -219,67 +252,55 @@ export default function GradCamPanel({
                 onMouseLeave={handleMouseLeave}
                 className="w-full h-full cursor-crosshair"
               />
-
-              <div className="absolute top-2 right-2 badge bg-black/80 text-white/80 text-[10px] border border-white/10 backdrop-blur-sm">
-                Standalone CAM
-              </div>
             </div>
 
-            {/* Pixel Activation Inspector */}
-            <div className="w-full max-w-[300px] text-center text-xs font-mono py-1 px-2 rounded-lg bg-white/[0.02] border border-white/5 min-h-[26px]">
+            <div className="w-full max-w-[300px] text-center text-xs py-1 px-2.5 rounded-pill bg-paper-3 border border-rule min-h-[28px] flex items-center justify-center">
               {hoverInfo ? (
-                <span className="text-white/90">
-                  [X:{hoverInfo.x} Y:{hoverInfo.y}] Attention:{' '}
-                  <span className="text-accent font-bold">{(hoverInfo.val * 100).toFixed(1)}%</span>
+                <span className="num text-ink-2">
+                  X:{hoverInfo.x} Y:{hoverInfo.y} · Attention:{' '}
+                  <strong className="text-cool">{(hoverInfo.val * 100).toFixed(1)}%</strong>
                 </span>
               ) : (
-                <span className="text-muted text-[11px]">Hover over heatmap to inspect pixel attention %</span>
+                <span className="text-muted">Hover heatmap to inspect pixel attention</span>
               )}
             </div>
           </div>
         )}
 
-        {/* Colorbar Scale */}
         <div className="w-full max-w-[300px] space-y-1">
-          <div className="h-2 rounded-full overflow-hidden shadow-inner" style={{
-            background: colormap === 'inferno'
-              ? 'linear-gradient(90deg, #000004, #6a1068, #bb3754, #f98e09, #fcffa4)'
-              : colormap === 'jet'
-              ? 'linear-gradient(90deg, #000083, #00ffff, #ffff00, #ff0000, #800000)'
-              : 'linear-gradient(90deg, #30123b, #4670eb, #1ae4b6, #a2fc3c, #fb8022, #7a0403)',
-          }} />
-          <div className="flex justify-between text-[10px] font-mono text-muted">
-            <span>0% (Background)</span>
+          <HeatmapLegendBar colormap={colormap} />
+          <div className="flex justify-between num text-[11px] text-muted">
+            <span>0% background</span>
             <span>50%</span>
-            <span>100% (Peak Attention)</span>
+            <span>100% peak</span>
           </div>
         </div>
       </div>
 
-      {/* Stats and Interpretation */}
-      <div className="grid grid-cols-2 gap-3 pt-1">
-        <div className="bg-white/[0.03] rounded-xl p-3 text-center">
-          <div className="text-xs text-muted">Peak Activation</div>
-          <div className="text-lg font-mono font-bold text-accent">
+      {/* Activation Metrics */}
+      <dl className="console-panels grid-cols-2 text-center m-0">
+        <div className="p-3">
+          <dt className="text-xs text-muted">Peak activation</dt>
+          <dd className="num text-lg font-medium text-cool mt-0.5">
             {(stats.max * 100).toFixed(1)}%
-          </div>
+          </dd>
         </div>
-        <div className="bg-white/[0.03] rounded-xl p-3 text-center">
-          <div className="text-xs text-muted">Mean Activation</div>
-          <div className="text-lg font-mono font-bold text-white/80">
+        <div className="p-3">
+          <dt className="text-xs text-muted">Mean activation</dt>
+          <dd className="num text-lg font-medium text-ink mt-0.5">
             {(stats.mean * 100).toFixed(1)}%
-          </div>
+          </dd>
         </div>
-      </div>
+      </dl>
 
-      <div className="p-3 rounded-xl bg-accent/5 border border-accent/10 text-xs text-white/70 leading-relaxed">
+      <div className="p-3 rounded-pill bg-paper-3 border border-rule text-xs text-ink-2 leading-relaxed">
         {isIceberg ? (
           <span>
-            <strong className="text-white">Iceberg Attribution:</strong> Gradient highlights broad, diffuse volumetric backscatter and rough surface boundaries characteristic of glacial ice.
+            <strong className="text-ink font-medium">Iceberg attribution:</strong> Gradient highlights broad volumetric backscatter and rough surface edges characteristic of glacial ice.
           </span>
         ) : (
           <span>
-            <strong className="text-white">Ship Attribution:</strong> Gradient highlights concentrated, high-contrast corner reflections from the metallic vessel superstructure against open ocean.
+            <strong className="text-ink font-medium">Ship attribution:</strong> Gradient focuses on concentrated corner reflections from the metallic superstructure against surrounding sea clutter.
           </span>
         )}
       </div>

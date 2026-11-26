@@ -29,24 +29,25 @@ class ErrorBoundary extends React.Component {
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen flex items-center justify-center p-6 text-white text-center">
-          <div className="glass-panel p-8 max-w-md space-y-4">
-            <div className="w-12 h-12 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-400 mx-auto flex items-center justify-center">
-              <svg className="w-6 h-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <div className="min-h-screen flex items-center justify-center p-6 bg-paper text-ink text-center">
+          <div className="console-panel p-8 max-w-md space-y-4">
+            <div className="w-12 h-12 rounded-pill bg-accent-soft border border-rule text-accent mx-auto flex items-center justify-center">
+              <svg className="w-6 h-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
                 <line x1="12" y1="9" x2="12" y2="13" />
                 <line x1="12" y1="17" x2="12.01" y2="17" />
               </svg>
             </div>
-            <h2 className="text-xl font-bold">Application Error</h2>
+            <h1 className="text-xl font-medium text-ink">Application error</h1>
             <p className="text-muted text-sm">
               {this.state.error?.message || 'An unexpected error occurred during rendering.'}
             </p>
             <button
+              type="button"
               className="btn-primary"
               onClick={() => window.location.reload()}
             >
-              Reload Application
+              Reload application
             </button>
           </div>
         </div>
@@ -63,4 +64,3 @@ ReactDOM.createRoot(document.getElementById('root')).render(
     </ErrorBoundary>
   </React.StrictMode>,
 );
-

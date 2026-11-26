@@ -5,6 +5,8 @@
  * The frontend sends raw bands + angle exactly as stored in the .npy files.
  */
 
+import { SAMPLE_DATASETS } from './data/sampleDatasets';
+
 const RAW_BASE = (import.meta.env.VITE_API_BASE_URL || '/api').trim();
 const BASE = RAW_BASE.replace(/\/+$/, '');
 
@@ -35,9 +37,9 @@ export const COLD_START_MESSAGE =
  */
 export const REQUEST_TIMEOUT_MS = 90_000;
 
-async function request(endpoint, body) {
+async function request(endpoint, body, timeoutMs = REQUEST_TIMEOUT_MS) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetch(`${BASE}${endpoint}`, {
@@ -77,10 +79,12 @@ async function request(endpoint, body) {
  * @param {number[]} band_1  Flattened 75×75 HH band (5625 floats)
  * @param {number[]} band_2  Flattened 75×75 HV band (5625 floats)
  * @param {number}   inc_angle  Incidence angle in degrees
- * @returns {{ probability_iceberg: number, predicted_class: string, confidence: number }}
+ * @param {'v1'|'v2'|'v3'} [model='v3']  Model version ('v1', 'v2', or 'v3', default 'v3')
+ * @returns {Promise<object>}
  */
-export function predict(band_1, band_2, inc_angle) {
-  return request('/predict', { band_1, band_2, inc_angle });
+export function predict(band_1, band_2, inc_angle, model = 'v3') {
+  const query = model ? `?model=${encodeURIComponent(model)}` : '';
+  return request(`/predict${query}`, { band_1, band_2, inc_angle });
 }
 
 /**
@@ -171,10 +175,13 @@ export async function getHistory(limit = 50) {
 /**
  * Run batch prediction on up to 50 SAR chips simultaneously.
  * @param {Array<{ band_1: number[], band_2: number[], inc_angle: number }>} chips
- * @returns {Promise<{ results: Array<{ probability_iceberg: number, predicted_class: 'ship' | 'iceberg', confidence: number, telemetry: object | null }> }>}
+ * @param {'v1'|'v2'|'v3'} [model='v3']  Model version ('v1', 'v2', or 'v3', default 'v3')
+ * @returns {Promise<{ results: Array<object> }>}
  */
-export function predictBatch(chips) {
-  return request('/predict/batch', { chips });
+export function predictBatch(chips, model = 'v3') {
+  const query = model ? `?model=${encodeURIComponent(model)}` : '';
+  const timeoutMs = model === 'v3' ? 180_000 : REQUEST_TIMEOUT_MS;
+  return request(`/predict/batch${query}`, { chips }, timeoutMs);
 }
 
 /**
@@ -193,17 +200,100 @@ export async function checkHealth() {
 export const healthCheck = checkHealth;
 
 /**
- * Load a verified Kaggle ground-truth sample chip by id (e.g. 'ship_1', 'iceberg_2').
- * @param {string} id  Sample chip identifier
- * @returns {Promise<{ band_1: number[], band_2: number[], inc_angle: number, name?: string, id?: string }>}
+ * Fetch list of curated benchmark target datasets from backend (with local fallback).
  */
-export async function loadSampleChip(id) {
-  const cleanId = String(id).replace(/\.json$/, '');
-  const res = await fetch(`/sample_chips/${cleanId}.json`);
+export async function fetchSamples() {
+  try {
+    const res = await fetch(`${BASE}/samples`);
+    if (res.ok) {
+      return await res.json();
+    }
+  } catch {
+    // fallback to local catalog
+  }
+  return SAMPLE_DATASETS;
+}
+
+/**
+ * Load full radar chip for a given sample ID.
+ * Tries backend /api/samples/{id}, then static public /sample_chips/{id}.json.
+ */
+export async function loadSampleChip(sampleId) {
+  try {
+    const res = await fetch(`${BASE}/samples/${sampleId}`);
+    if (res.ok) {
+      return await res.json();
+    }
+  } catch {
+    // fallback to static public asset
+  }
+
+  const res = await fetch(`/sample_chips/${sampleId}.json`);
   if (!res.ok) {
-    throw new Error(`Failed to load sample chip '${cleanId}': ${res.status}`);
+    throw new Error(`Failed to load target chip "${sampleId}"`);
   }
   return res.json();
 }
 
+/**
+ * Upload a full SAR scene (.npz or .json) and run CFAR prescreening.
+ *
+ * @param {File}   file             The scene file (.npz or .json)
+ * @param {Object} [params]         Optional CFAR parameters
+ * @param {number} [params.overlap=0.5]
+ * @param {number} [params.guard_size=3]
+ * @param {number} [params.train_size=8]
+ * @param {number} [params.threshold_factor=14.0]
+ * @param {number} [params.min_snr_db=3.0]
+ * @param {number} [params.max_targets=100]
+ * @returns {Promise<SceneManifest>}
+ */
+export async function ingestScene(file, params = {}) {
+  const {
+    overlap = 0.5,
+    guard_size = 3,
+    train_size = 8,
+    threshold_factor = 14.0,
+    min_snr_db = 3.0,
+    max_targets = 100,
+  } = params;
 
+  const qs = new URLSearchParams({
+    overlap,
+    guard_size,
+    train_size,
+    threshold_factor,
+    min_snr_db,
+    max_targets,
+  }).toString();
+
+  const formData = new FormData();
+  formData.append('file', file);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 120_000); // 2-min timeout for large scenes
+
+  try {
+    const res = await fetch(`${BASE}/scene/ingest?${qs}`, {
+      method: 'POST',
+      body: formData,
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const detail = await res.json().catch(() => ({}));
+      const err = new Error(detail.detail || `Scene ingest error ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
+    return await res.json();
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      const e = new Error('Scene ingestion timed out. Try a smaller scene or higher threshold.');
+      e.isTimeout = true;
+      throw e;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}

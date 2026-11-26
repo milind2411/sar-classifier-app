@@ -2,12 +2,8 @@ import { useCallback } from 'react';
 import { useDropzone } from 'react-dropzone';
 
 /**
- * Drag-and-drop zone for uploading .npy sample chips or raw JSON payloads.
+ * Drag-and-drop zone for uploading .npy / .npz / .json chip files.
  * Parses the uploaded file and calls onChipLoaded({ band_1, band_2, inc_angle, label?, name }).
- *
- * Accepts:
- *  - .npy files (binary numpy format from backend/data/sample_chips/)
- *  - .json files with { band_1, band_2, inc_angle } structure
  */
 export default function Dropzone({ onChipLoaded, disabled, compact = false }) {
   const onDrop = useCallback(
@@ -49,18 +45,25 @@ export default function Dropzone({ onChipLoaded, disabled, compact = false }) {
     return (
       <div
         {...getRootProps()}
-        className={`
-          px-4 py-2 rounded-xl border border-dashed text-center cursor-pointer transition-all duration-200 flex items-center justify-center gap-2.5
-          ${isDragActive ? 'border-accent bg-accent/10 shadow-glow-sm' : 'border-white/15 bg-white/[0.02] hover:border-white/30 hover:bg-white/[0.05]'}
-          ${disabled ? 'opacity-40 cursor-not-allowed' : ''}
-        `}
+        className={`px-4 py-2 rounded-pill border border-dashed text-center cursor-pointer transition-colors duration-micro flex items-center justify-center gap-2.5 ${isDragActive
+          ? 'border-cool bg-cool-soft text-ink'
+          : 'border-rule-2 bg-paper-3 text-ink-2 hover:border-muted hover:bg-paper-2'
+          } ${disabled ? 'opacity-55 cursor-not-allowed' : ''}`}
       >
-        <input {...getInputProps()} />
-        <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4 text-accent shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+        <input {...getInputProps()} aria-label="Upload SAR chip file" />
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          className="w-4 h-4 text-cool shrink-0"
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+          strokeWidth={1.5}
+          aria-hidden="true"
+        >
           <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
         </svg>
-        <span className="text-xs text-white/70 font-mono">
-          {isDragActive ? 'Drop SAR chip here…' : 'Upload custom .json / .npy'}
+        <span className="text-xs">
+          {isDragActive ? 'Drop SAR chip here…' : 'Upload custom .json or .npy'}
         </span>
       </div>
     );
@@ -69,24 +72,29 @@ export default function Dropzone({ onChipLoaded, disabled, compact = false }) {
   return (
     <div
       {...getRootProps()}
-      className={`
-        glass-panel p-8 text-center cursor-pointer transition-all duration-300
-        ${isDragActive ? 'border-accent/50 shadow-glow-lg scale-[1.01]' : 'hover:border-white/15'}
-        ${disabled ? 'opacity-40 cursor-not-allowed' : ''}
-      `}
+      className={`console-panel border-dashed p-8 text-center cursor-pointer transition-colors duration-short ${isDragActive ? 'border-cool bg-cool-soft' : 'border-rule-2 hover:border-muted'
+        } ${disabled ? 'opacity-55 cursor-not-allowed' : ''}`}
     >
-      <input {...getInputProps()} />
+      <input {...getInputProps()} aria-label="Upload SAR chip file" />
       <div className="flex flex-col items-center gap-3">
-        <div className="w-14 h-14 rounded-full bg-accent/10 flex items-center justify-center">
-          <svg xmlns="http://www.w3.org/2000/svg" className="w-7 h-7 text-accent" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+        <div className="w-12 h-12 rounded-pill bg-paper-3 border border-rule flex items-center justify-center">
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            className="w-6 h-6 text-cool"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+            strokeWidth={1.5}
+            aria-hidden="true"
+          >
             <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
           </svg>
         </div>
         <div>
-          <p className="text-white/80 font-medium">
+          <p className="text-ink font-medium text-sm">
             {isDragActive ? 'Drop the SAR chip here…' : 'Drop a .npy or .json chip file'}
           </p>
-          <p className="text-muted text-sm mt-1">or click to browse</p>
+          <p className="text-muted text-xs mt-1">or click to browse local files</p>
         </div>
       </div>
     </div>
@@ -94,18 +102,15 @@ export default function Dropzone({ onChipLoaded, disabled, compact = false }) {
 }
 
 // ── Minimal .npy parser ──────────────────────────────────────────────
-// Handles the specific format used by our sample_chips: numpy dict saved
-// with np.save(path, chip_dict) where chip_dict is a 0-d object array
-// wrapping a Python dict.
 function parseNpy(buffer) {
   const bytes = new Uint8Array(buffer);
-  // Validate magic: \x93NUMPY
   if (bytes[0] !== 0x93 || String.fromCharCode(...bytes.slice(1, 6)) !== 'NUMPY') {
     throw new Error('Not a valid .npy file');
   }
 
   const major = bytes[6];
-  let headerLen, headerStart;
+  let headerLen;
+  let headerStart;
   if (major === 1) {
     headerLen = bytes[8] | (bytes[9] << 8);
     headerStart = 10;
@@ -116,16 +121,12 @@ function parseNpy(buffer) {
 
   const headerStr = new TextDecoder().decode(bytes.slice(headerStart, headerStart + headerLen));
 
-  // If it's an object array (pickled dict), we can't parse it directly in JS.
-  // Fall back: read via JSON export. For now, try to detect float64 arrays.
   if (headerStr.includes("'O'") || headerStr.includes('object')) {
     throw new Error(
-      'This .npy file contains a pickled Python object. ' +
-      'Use the export tool (frontend/tools/export_samples_to_json.py) to convert it to JSON first.',
+      'This .npy file contains a pickled Python object. Convert it to JSON first.',
     );
   }
 
-  // Simple float64 array parsing (for future direct-band uploads)
   const dataStart = headerStart + headerLen;
   const descr = headerStr.match(/'descr'\s*:\s*'([^']+)'/)?.[1] || '<f8';
   const isFloat32 = descr.includes('f4');
@@ -135,13 +136,9 @@ function parseNpy(buffer) {
     ? new Float32Array(dataBytes.buffer, dataBytes.byteOffset, dataBytes.byteLength / bytesPerElement)
     : new Float64Array(dataBytes.buffer, dataBytes.byteOffset, dataBytes.byteLength / bytesPerElement);
 
-  // If it's a flat 5625-element array, treat as single band (not very useful alone)
-  // More likely it's the full chip dict — but those are pickled. Guide user to JSON export.
   if (arr.length === 5625) {
-    throw new Error('Single-band .npy detected. Please provide a full chip (band_1 + band_2 + inc_angle) as JSON.');
+    throw new Error('Single-band .npy detected. Provide a full chip (band_1 + band_2 + inc_angle) as JSON.');
   }
 
-  throw new Error(
-    'Cannot parse this .npy format directly. Use frontend/tools/export_samples_to_json.py to convert sample chips to JSON.',
-  );
+  throw new Error('Cannot parse this .npy format directly. Convert sample chips to JSON first.');
 }
