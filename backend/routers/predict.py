@@ -74,6 +74,21 @@ def _classify(model: str, band_1, band_2, inc_angle):
     return {"probability_iceberg": prob, "predicted_class": predicted_class, "confidence": confidence}, V1_NAME
 
 
+def _classify_or_http_error(model: str, band_1, band_2, inc_angle, context: str, idx: Optional[int] = None):
+    """Run _classify and translate missing-model or runtime errors into clean HTTP exceptions."""
+    try:
+        return _classify(model, band_1, band_2, inc_angle)
+    except FileNotFoundError as e:
+        suffix = f" at index {idx}" if idx is not None else ""
+        logger.error("%s failed%s - model file missing: %s", context, suffix, e)
+        raise HTTPException(status_code=503, detail="Model file not found; see README for setup")
+    except Exception as e:
+        err_text = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
+        suffix = f" at index {idx}" if idx is not None else ""
+        logger.warning("%s calculation failed%s: %s", context, suffix, err_text)
+        raise HTTPException(status_code=400, detail=f"Prediction failed{suffix}: {err_text}")
+
+
 MAX_UPLOAD_SIZE_BYTES = 2 * 1024 * 1024  # 2MB limit (typical chips are ~46KB .npz or ~200KB .json)
 
 
@@ -85,15 +100,10 @@ def predict(chip: ChipInput, model: Optional[ModelChoice] = None):
     """
     selected_model = model or resolve_default_model()
     logger.info("Single chip prediction requested (model=%s, inc_angle=%.2f°)", selected_model, chip.inc_angle)
-    try:
-        fields, model_used = _classify(selected_model, chip.band_1, chip.band_2, chip.inc_angle)
-        prob, predicted_class, confidence = fields["probability_iceberg"], fields["predicted_class"], fields["confidence"]
-    except FileNotFoundError as e:
-        logger.error("Prediction failed - model file missing: %s", e)
-        raise HTTPException(status_code=503, detail="Model file not found; see README for setup")
-    except Exception as e:
-        logger.warning("Prediction calculation failed: %s", e)
-        raise HTTPException(status_code=400, detail=f"Prediction failed: {e}")
+    fields, model_used = _classify_or_http_error(
+        selected_model, chip.band_1, chip.band_2, chip.inc_angle, context="Prediction"
+    )
+    prob, predicted_class, confidence = fields["probability_iceberg"], fields["predicted_class"], fields["confidence"]
 
     telemetry_obj = _extract_telemetry_obj(chip.band_1, chip.band_2)
 
@@ -122,15 +132,10 @@ def predict_batch(request: Request, response: Response, payload: BatchChipInput,
     logger.info("Batch prediction requested for %d chips (model=%s)", len(payload.chips), selected_model)
     results = []
     for idx, chip in enumerate(payload.chips):
-        try:
-            fields, model_used = _classify(selected_model, chip.band_1, chip.band_2, chip.inc_angle)
-            prob, predicted_class, confidence = fields["probability_iceberg"], fields["predicted_class"], fields["confidence"]
-        except FileNotFoundError as e:
-            logger.error("Batch prediction failed at index %d - model missing: %s", idx, e)
-            raise HTTPException(status_code=503, detail="Model file not found; see README for setup")
-        except Exception as e:
-            logger.warning("Batch prediction failed at index %d: %s", idx, e)
-            raise HTTPException(status_code=400, detail=f"Prediction failed at index {idx}: {e}")
+        fields, model_used = _classify_or_http_error(
+            selected_model, chip.band_1, chip.band_2, chip.inc_angle, context="Batch prediction", idx=idx
+        )
+        prob, predicted_class, confidence = fields["probability_iceberg"], fields["predicted_class"], fields["confidence"]
 
         telemetry_obj = _extract_telemetry_obj(chip.band_1, chip.band_2)
 
@@ -240,14 +245,9 @@ def _process_upload_sync(contents: bytes, ext: str, selected_model: str):
             detail=f"Incidence angle {inc_angle_val} out of valid range [0, 90] degrees",
         )
 
-    try:
-        fields, model_used = _classify(selected_model, band_1, band_2, inc_angle)
-    except FileNotFoundError as e:
-        logger.error("Upload prediction failed - model missing: %s", e)
-        raise HTTPException(status_code=503, detail="Model file not found; see README for setup")
-    except Exception as e:
-        logger.warning("Upload prediction calculation failed: %s", e)
-        raise HTTPException(status_code=400, detail=f"Prediction failed: {e}")
+    fields, model_used = _classify_or_http_error(
+        selected_model, band_1, band_2, inc_angle, context="Upload prediction"
+    )
 
     telemetry_obj = _extract_telemetry_obj(band_1, band_2)
     return fields, model_used, inc_angle, telemetry_obj
