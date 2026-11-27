@@ -15,8 +15,10 @@ from schemas import (
     AngleSweepPoint, GradCamOutput, ModelComparisonOutput,
     ModelPredictionResult, ModelConsensus, RadarTextureHighlights,
     RadarQualityTelemetry, BatchChipInput, BatchPredictionOutput,
-    PredictionHistoryItem, ModelVoteOutput, ModelsInfoResponse
+    PredictionHistoryItem, ModelVoteOutput, ModelsInfoResponse,
+    ConformalSetOutput, ExplainV3Output, AnalystReviewRequest
 )
+from explain_v3 import ExplainV3Service
 import inference as inference_v1
 from inference import SARClassifier, DEFAULT_SWEEP_ANGLES
 from inference_v2 import SARClassifierV2
@@ -24,7 +26,14 @@ from inference_v3 import SARClassifierV3
 from gradcam import GradCamService
 from xgb_inference import XGBoostBaselineClassifier
 from preprocessing.radar_telemetry import extract_radar_quality_telemetry
-from history import log_prediction, get_history, is_history_enabled
+from history import (
+    log_prediction,
+    get_history,
+    is_history_enabled,
+    update_prediction_review,
+    export_history_csv,
+    get_audit_records,
+)
 from limiter import limiter
 from logging_config import get_logger, safe_log_filename
 
@@ -44,16 +53,23 @@ router = APIRouter()
 V1_NAME = "resnet50"
 V2_NAME = "ensemble_v2"
 V3_NAME = "ensemble_v3"
-ModelChoice = Literal["v1", "v2", "v3"]
+V3_LITE_NAME = "ensemble_v3_lite"
+ModelChoice = Literal["v1", "v2", "v3", "v3-lite"]
 
 
 def resolve_default_model() -> str:
-    """Default to v3 when v3_config.json and all its artifacts exist; otherwise fall back to v2."""
-    return "v3" if SARClassifierV3.is_available() else "v2"
+    """Default to v3 when all 6 artifacts exist; fall back to v2 when v2 exists (or v3-lite in slim v2-less deploys)."""
+    if SARClassifierV3.is_available():
+        return "v3"
+    if SARClassifierV2.is_available():
+        return "v2"
+    if SARClassifierV3.is_available_lite():
+        return "v3-lite"
+    return "v2"
 
 
 def _format_ensemble_fields(version: str, out: dict) -> dict:
-    return {
+    fields = {
         "probability_iceberg": out["probability_iceberg"],
         "predicted_class": out["predicted_class"],
         "confidence": out["confidence"],
@@ -62,19 +78,25 @@ def _format_ensemble_fields(version: str, out: dict) -> dict:
         "review_threshold": out["review_threshold"],
         "models": {name: ModelVoteOutput(**vote) for name, vote in out["models"].items()},
     }
+    conformal_val = out.get("conformal")
+    if isinstance(conformal_val, dict):
+        fields["conformal"] = ConformalSetOutput(**conformal_val)
+    return fields
 
 
 def _classify(model: str, band_1, band_2, inc_angle):
     """Run the chosen model. Returns (fields for PredictionOutput, model name for the history table).
-    v1 uses image + inc_angle; v2 and v3 ignore inc_angle."""
+    v1 uses image + inc_angle; v2, v3, and v3-lite ignore inc_angle."""
     if model == "v3":
         return _format_ensemble_fields("v3", SARClassifierV3.predict(band_1, band_2, inc_angle)), V3_NAME
+    if model == "v3-lite":
+        return _format_ensemble_fields("v3-lite", SARClassifierV3.predict_lite(band_1, band_2, inc_angle)), V3_LITE_NAME
     if model == "v2":
         return _format_ensemble_fields("v2", SARClassifierV2.predict(band_1, band_2, inc_angle)), V2_NAME
     if inc_angle is None:
         raise HTTPException(
             status_code=400,
-            detail="inc_angle is required when model='v1' (use v2 or v3 for angle-free inference)",
+            detail="inc_angle is required when model='v1' (use v2, v3, or v3-lite for angle-free inference)",
         )
     prob, predicted_class, confidence = SARClassifier.predict(band_1, band_2, inc_angle)
     return {"probability_iceberg": prob, "predicted_class": predicted_class, "confidence": confidence}, V1_NAME
@@ -99,7 +121,7 @@ def _classify_or_http_error(model: str, band_1, band_2, inc_angle, context: str,
 
 @router.get("/models", response_model=ModelsInfoResponse)
 def get_models():
-    """Return available classification engines, resolved default model, and dynamic v3 metadata."""
+    """Return available classification engines, resolved default model, and dynamic v3/v3-lite metadata."""
     available_models = []
     if inference_v1.MODEL_PATH.exists():
         available_models.append("v1")
@@ -107,10 +129,13 @@ def get_models():
         available_models.append("v2")
     if SARClassifierV3.is_available():
         available_models.append("v3")
+    if SARClassifierV3.is_available_lite():
+        available_models.append("v3-lite")
     return {
         "default_model": resolve_default_model(),
         "available_models": available_models,
         "v3": SARClassifierV3.get_metadata(),
+        "v3_lite": SARClassifierV3.get_lite_metadata(),
     }
 
 
@@ -118,22 +143,41 @@ MAX_UPLOAD_SIZE_BYTES = 2 * 1024 * 1024  # 2MB limit (typical chips are ~46KB .n
 
 
 @router.post("/predict", response_model=PredictionOutput)
-def predict(chip: ChipInput, model: Optional[ModelChoice] = None):
+def predict(chip: ChipInput, model: Optional[ModelChoice] = None, include_explain: bool = False):
     """
     Classify a single SAR chip as ship or iceberg.
-    Defaults to v3 when v3 weights are present, otherwise falls back to v2.
+    Defaults to v3 when v3 weights are present, otherwise falls back to v3-lite or v2.
+    Set include_explain=true to attach TF-free TreeSHAP + ONNX Eigen-CAM explanations.
     """
     selected_model = model or resolve_default_model()
     angle_str = f"{chip.inc_angle:.2f}°" if chip.inc_angle is not None else "none"
-    logger.info("Single chip prediction requested (model=%s, inc_angle=%s)", selected_model, angle_str)
+    logger.info(
+        "Single chip prediction requested (model=%s, inc_angle=%s, explain=%s)",
+        selected_model, angle_str, include_explain,
+    )
     fields, model_used = _classify_or_http_error(
         selected_model, chip.band_1, chip.band_2, chip.inc_angle, context="Prediction"
     )
     prob, predicted_class, confidence = fields["probability_iceberg"], fields["predicted_class"], fields["confidence"]
 
+    explain_obj = None
+    if include_explain:
+        try:
+            explain_payload = ExplainV3Service.explain(chip.band_1, chip.band_2)
+            explain_obj = ExplainV3Output(
+                **explain_payload,
+                model_version=selected_model if selected_model in ("v3", "v3-lite") else "v3",
+            )
+        except FileNotFoundError as e:
+            logger.error("Explainability attachment failed - artifact missing: %s", e)
+            raise HTTPException(status_code=503, detail="v3 explainability artifacts not found; see README for setup")
+        except Exception as e:
+            logger.warning("Explainability calculation failed: %s", e)
+            raise HTTPException(status_code=400, detail=f"Explainability failed: {e}")
+
     telemetry_obj = _extract_telemetry_obj(chip.band_1, chip.band_2)
 
-    log_prediction(
+    pred_id = log_prediction(
         predicted_class=predicted_class,
         probability_iceberg=prob,
         confidence=confidence,
@@ -144,7 +188,12 @@ def predict(chip: ChipInput, model: Optional[ModelChoice] = None):
 
     logger.info("Single prediction completed: model=%s, class=%s, prob=%.4f, conf=%.4f", selected_model, predicted_class, prob, confidence)
 
-    return PredictionOutput(**fields, telemetry=telemetry_obj)
+    return PredictionOutput(
+        **fields,
+        telemetry=telemetry_obj,
+        explain_v3=explain_obj,
+        prediction_id=pred_id if isinstance(pred_id, int) else None,
+    )
 
 
 @router.post("/predict/batch", response_model=BatchPredictionOutput)
@@ -165,7 +214,7 @@ def predict_batch(request: Request, response: Response, payload: BatchChipInput,
 
         telemetry_obj = _extract_telemetry_obj(chip.band_1, chip.band_2)
 
-        log_prediction(
+        pred_id = log_prediction(
             predicted_class=predicted_class,
             probability_iceberg=prob,
             confidence=confidence,
@@ -175,7 +224,11 @@ def predict_batch(request: Request, response: Response, payload: BatchChipInput,
         )
 
         results.append(
-            PredictionOutput(**fields, telemetry=telemetry_obj)
+            PredictionOutput(
+                **fields,
+                telemetry=telemetry_obj,
+                prediction_id=pred_id if isinstance(pred_id, int) else None,
+            )
         )
 
     logger.info("Batch prediction completed successfully for %d chips", len(results))
@@ -339,7 +392,7 @@ async def predict_upload(file: UploadFile = File(...), model: Optional[ModelChoi
     predicted_class = fields["predicted_class"]
     confidence = fields["confidence"]
 
-    log_prediction(
+    pred_id = log_prediction(
         predicted_class=predicted_class,
         probability_iceberg=prob,
         confidence=confidence,
@@ -353,7 +406,11 @@ async def predict_upload(file: UploadFile = File(...), model: Optional[ModelChoi
         safe_filename, selected_model, predicted_class, prob, confidence
     )
 
-    return PredictionOutput(**fields, telemetry=telemetry_obj)
+    return PredictionOutput(
+        **fields,
+        telemetry=telemetry_obj,
+        prediction_id=pred_id if isinstance(pred_id, int) else None,
+    )
 
 
 @router.get("/history", response_model=list[PredictionHistoryItem])
@@ -368,6 +425,49 @@ def history(limit: int = 50):
     capped_limit = min(max(1, limit), 200)
     logger.info("Prediction history requested (limit=%d)", capped_limit)
     return get_history(limit=capped_limit)
+
+
+@router.patch("/history/{prediction_id}/review", response_model=PredictionHistoryItem)
+def review_prediction(prediction_id: int, payload: AnalystReviewRequest):
+    """
+    Record an analyst Human-in-the-Loop confirmation or override on a logged prediction.
+    """
+    if not is_history_enabled():
+        raise HTTPException(status_code=404, detail="Prediction history is disabled on this deployment")
+
+    try:
+        updated = update_prediction_review(
+            prediction_id=prediction_id,
+            analyst_label=payload.analyst_label,
+            analyst_notes=payload.analyst_notes,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"Prediction record #{prediction_id} not found")
+
+    logger.info("HITL review recorded: id=%d, analyst_label=%s", prediction_id, updated["analyst_label"])
+    return updated
+
+
+@router.get("/history/export")
+def export_history(format: Literal["csv", "json"] = "csv", reviewed_only: bool = False):
+    """
+    Export prediction audit history and HITL overrides as a retraining-ready CSV or JSON payload.
+    """
+    if not is_history_enabled():
+        raise HTTPException(status_code=404, detail="Prediction history is disabled on this deployment")
+
+    if format == "json":
+        return get_audit_records(reviewed_only=reviewed_only)
+
+    csv_content = export_history_csv(reviewed_only=reviewed_only)
+    return Response(
+        content=csv_content,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="sar_audit_log.csv"'},
+    )
 
 
 
@@ -395,6 +495,30 @@ def angle_sweep(payload: AngleSweepInput):
     )
 
 
+@router.post("/predict/explain-v3", response_model=ExplainV3Output)
+def explain_v3(chip: ChipInput, model: Optional[Literal["v3", "v3-lite"]] = None):
+    """
+    Compute native TensorFlow-free v3 explainability:
+      - XGBoost TreeSHAP exact per-feature contributions
+      - ConvNeXt-Tiny ONNX rank-1 SVD Eigen-CAM (75x75 heatmap + RGBA PNG overlay)
+    """
+    target_version = model or ("v3" if SARClassifierV3.is_available() else "v3-lite")
+    logger.info("Native v3 explanation requested (model=%s)", target_version)
+    try:
+        payload = ExplainV3Service.explain(chip.band_1, chip.band_2)
+    except FileNotFoundError as e:
+        logger.error("v3 explainability failed - artifact missing: %s", e)
+        raise HTTPException(
+            status_code=503,
+            detail="v3 explainability artifacts not found; see README for setup",
+        )
+    except Exception as e:
+        logger.warning("v3 explainability calculation failed: %s", e)
+        raise HTTPException(status_code=400, detail=f"v3 explainability failed: {e}")
+
+    return ExplainV3Output(**payload, model_version=target_version)
+
+
 @router.post("/predict/gradcam", response_model=GradCamOutput)
 @limiter.limit("10/minute")
 def gradcam(request: Request, response: Response, chip: ChipInput):
@@ -411,6 +535,15 @@ def gradcam(request: Request, response: Response, chip: ChipInput):
     try:
         heatmap, layer_used = GradCamService.compute_heatmap(
             chip.band_1, chip.band_2, chip.inc_angle
+        )
+    except ImportError as e:
+        logger.info("Grad-CAM disabled - TensorFlow runtime missing: %s", e)
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Grad-CAM requires optional TensorFlow runtime (not installed in slim production builds). "
+                "Use POST /api/predict/explain-v3 for native ONNX Eigen-CAM and XGBoost TreeSHAP explanations."
+            ),
         )
     except FileNotFoundError as e:
         logger.error("Grad-CAM failed - Keras model missing: %s", e)

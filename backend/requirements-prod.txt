@@ -1,0 +1,10 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.6
+pydantic>=2.9.2
+python-multipart>=0.0.18
+slowapi>=0.1.10
+onnxruntime>=1.20.0
+xgboost>=2.0.0
+numpy>=1.26.4
+scipy>=1.13.1
+tifffile>=2024.5.10

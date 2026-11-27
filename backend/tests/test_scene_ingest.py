@@ -252,7 +252,7 @@ class TestSceneIngestEndpoint:
     def test_unsupported_extension_returns_400(self):
         resp = client.post(
             "/api/scene/ingest",
-            files={"file": ("scene.tif", b"dummy", "image/tiff")},
+            files={"file": ("scene.hdf", b"dummy", "application/octet-stream")},
         )
         assert resp.status_code == 400
         assert "extension" in resp.json()["detail"].lower()
@@ -342,3 +342,135 @@ def test_safe_log_filename_sanitizes_untrusted_inputs():
     long_name = "a" * 100 + ".npz"
     sanitized = safe_log_filename(long_name)
     assert len(sanitized) == 64
+
+
+class TestRealSentinel1SceneUpgrades:
+    """Tests for bright-ship sidelobe suppression, dual-band GeoTIFF ingest, and land masking."""
+
+    def test_bright_ship_sidelobe_suppression_preserves_off_axis_target(self):
+        from preprocessing.cfar_prescreener import detect_targets
+
+        # Constant low ocean clutter (-20 dB => linear power 0.01) so exact dB contrasts hold
+        b1 = np.full((260, 260), 0.01, dtype=np.float32)
+        b2 = np.full((260, 260), 0.005, dtype=np.float32)
+
+        # Ultra-bright metallic mainlobe peak (+20 dB linear power = 100.0 => +40 dB over clutter)
+        pr, pc = 100, 100
+        b1[pr - 1 : pr + 2, pc - 1 : pc + 2] = 100.0
+        b2[pr - 1 : pr + 2, pc - 1 : pc + 2] = 60.0
+
+        # Cross-axis monotonically decaying sidelobe arms extending +-14 px below peak_dB - 12 dB (+8 dB)
+        # Step d=4..14 with power falling monotonically (+6 dB -> +1 dB) yet still > clutter + 14 dB (-6 dB)
+        for d in range(4, 15):
+            arm_db = 6.0 - 0.5 * (d - 4)  # falls strictly monotonically (+6 -> +1 dB, all < 20 - 12 = +8 dB)
+            lin_val = float(10.0 ** (arm_db / 10.0))
+            b1[pr, pc + d] = lin_val
+            b1[pr, pc - d] = lin_val
+            b1[pr + d, pc] = lin_val
+            b1[pr - d, pc] = lin_val
+
+        # Inject a second real target ~22 px diagonally off-axis (outside +-15 px cross arms)
+        sr, sc = 122, 122
+        b1[sr - 1 : sr + 2, sc - 1 : sc + 2] = 20.0
+        b2[sr - 1 : sr + 2, sc - 1 : sc + 2] = 12.0
+
+        # Use a short tile/spacing for CFAR map directly or check cluster centroids & NMS separation
+        from preprocessing.cfar_prescreener import (
+            _ca_cfar_with_clutter,
+            _extract_centroids,
+            _linear_to_db,
+            _suppress_cross_sidelobes,
+        )
+
+        pdb = _linear_to_db(b1)
+        det_raw, clutter = _ca_cfar_with_clutter(pdb, guard_size=2, train_size=6, threshold_factor=12.0)
+        # Sidelobe cross arms trigger CA-CFAR raw detections
+        assert det_raw[pr, pc + 8] and det_raw[pr - 8, pc]
+
+        det_suppressed = _suppress_cross_sidelobes(det_raw, pdb, clutter)
+        # Phantom cross-arm sidelobes must be cleared, while mainlobe & real target at (122, 122) survive
+        assert not det_suppressed[pr, pc + 8]
+        assert not det_suppressed[pr, pc - 8]
+        assert not det_suppressed[pr + 8, pc]
+        assert not det_suppressed[pr - 8, pc]
+        assert det_suppressed[pr, pc]
+        assert det_suppressed[sr, sc]
+
+        centroids = _extract_centroids(det_suppressed, pdb, pixel_spacing_m=10.0)
+        centroids_unsup = _extract_centroids(det_raw, pdb, pixel_spacing_m=10.0)
+        assert len(centroids_unsup) == 6  # mainlobe + off-axis ship + 4 phantom cross-arm targets
+        assert len(centroids) == 2        # phantom cross-arm targets completely removed
+        cent_xy = [(c[0], c[1]) for c in centroids]
+        assert any(abs(r - pr) <= 2 and abs(c - pc) <= 2 for r, c in cent_xy)
+        assert any(abs(r - sr) <= 2 and abs(c - sc) <= 2 for r, c in cent_xy)
+
+        # Also verify contiguous sidelobes inflate length without suppression but stay compact with suppress_sidelobes=True
+        b1_contig = b1.copy()
+        for d in range(2, 4):
+            lin_val = float(10.0 ** ((7.0 - 0.5 * (d - 2)) / 10.0))
+            b1_contig[pr, pc + d] = lin_val
+            b1_contig[pr, pc - d] = lin_val
+            b1_contig[pr + d, pc] = lin_val
+            b1_contig[pr - d, pc] = lin_val
+        targets_sup = detect_targets(b1_contig, b2, threshold_factor=12.0, min_snr_db=3.0, suppress_sidelobes=True)
+        targets_raw = detect_targets(b1_contig, b2, threshold_factor=12.0, min_snr_db=3.0, suppress_sidelobes=False)
+        assert len(targets_sup) >= 1
+        assert targets_sup[0]["estimated_length_m"] <= 50.0
+        assert targets_raw[0]["estimated_length_m"] >= 200.0
+
+    def test_geotiff_dual_band_ingest_and_pixel_spacing(self):
+        import tifffile
+
+        b1, b2 = _make_scene_with_targets(220, 220, target_positions=[(110, 110)], target_amplitude=150.0)
+        stacked = np.stack([b1, b2], axis=0).astype(np.float32)
+
+        buf = io.BytesIO()
+        # GeoTIFF ModelPixelScaleTag (33550): 20.0m x 20.0m, ModelTiepointTag (33922), Projected CRS EPSG:32631
+        extratags = [
+            (33550, "d", 3, (20.0, 20.0, 0.0), True),
+            (33922, "d", 6, (0.0, 0.0, 0.0, 500000.0, 6500000.0, 0.0), True),
+            (34735, "H", 8, (1, 1, 0, 1, 3072, 0, 1, 32631), True),
+        ]
+        tifffile.imwrite(buf, stacked, photometric="minisblack", extratags=extratags)
+        tif_bytes = buf.getvalue()
+
+        resp = client.post(
+            "/api/scene/detect?threshold_factor=10.0&min_snr_db=1.0",
+            files={"file": ("sentinel1_scene.tif", tif_bytes, "image/tiff")},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["scene_rows"] == 220
+        assert data["scene_cols"] == 220
+        assert data["pixel_spacing_m"] == pytest.approx(20.0, abs=0.01)
+        assert data["scene_bounds"] == pytest.approx([500000.0, 6495600.0, 504400.0, 6500000.0], abs=0.1)
+        assert data["crs"] == "EPSG:32631"
+        assert len(data["targets"]) >= 1
+        t0 = data["targets"][0]
+        assert abs(t0["center_row"] - 110) <= 5 and abs(t0["center_col"] - 110) <= 5
+        assert len(t0["band_1"]) == 5625
+        # Linear intensities were converted safely to dB for classifier consumption
+        assert min(t0["band_1"]) < 0.0
+        assert t0["estimated_length_m"] >= 60.0  # >= 3 px * 20 m/px
+
+    def test_land_mask_suppresses_coastal_false_alarms(self):
+        from preprocessing.cfar_prescreener import detect_targets
+
+        b1, b2 = _make_scene_with_targets(
+            300,
+            300,
+            target_positions=[(80, 220), (210, 75)],
+            target_amplitude=200.0,
+        )
+        # Coastal headland covers bottom-left quadrant including bright target at (210, 75)
+        land_mask = np.zeros((300, 300), dtype=bool)
+        land_mask[170:260, 30:130] = True
+
+        unmasked = detect_targets(b1, b2, threshold_factor=10.0, min_snr_db=3.0)
+        masked = detect_targets(b1, b2, threshold_factor=10.0, min_snr_db=3.0, land_mask=land_mask)
+
+        assert len(unmasked) == 2
+        assert len(masked) == 1
+        assert abs(masked[0]["center_row"] - 80) <= 5
+        assert abs(masked[0]["center_col"] - 220) <= 5
+

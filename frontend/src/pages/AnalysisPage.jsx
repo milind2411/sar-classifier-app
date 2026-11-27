@@ -4,6 +4,7 @@ import Dropzone from '../components/Dropzone';
 import ChipCanvas from '../components/ChipCanvas';
 import ResultsPanel from '../components/ResultsPanel';
 import GradCamPanel from '../components/GradCamPanel';
+import ExplainV3Panel from '../components/ExplainV3Panel';
 import ModelComparisonPanel from '../components/ModelComparisonPanel';
 import AngleSensitivityChart from '../components/AngleSensitivityChart';
 import ExecutiveReportModal from '../components/ExecutiveReportModal';
@@ -15,7 +16,7 @@ import { MODEL_OPTIONS, getModelMeta } from '../data/models';
 export default function AnalysisPage() {
   useDocumentTitle('Analysis | SAR Classifier');
   const [reportOpen, setReportOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState('gradcam'); // 'gradcam' | 'sweep' | 'compare' | 'telemetry'
+  const [activeTab, setActiveTab] = useState('explain_v3'); // 'explain_v3' | 'gradcam' | 'sweep' | 'compare' | 'telemetry'
   const [searchParams] = useSearchParams();
 
   const {
@@ -29,13 +30,17 @@ export default function AnalysisPage() {
     sweepData,
     gradcamData,
     setGradcamData,
+    explainV3Data,
+    setExplainV3Data,
     handleClassify,
     handleGradcam,
+    handleExplainV3,
     handleAngleSweep,
     handleRunComparison,
     handleExecuteFullPipeline,
     handleExportReport,
     gradcamLoading,
+    explainV3Loading,
     sweepLoading,
     fullPipelineLoading,
     selectedModel,
@@ -192,7 +197,7 @@ export default function AnalysisPage() {
         >
           <span className="font-medium text-accent shrink-0">{activeMeta.title}:</span>
           <span>
-            Angle-free model — immune to orbit leakage ({activeMeta.archSummary}).
+            Angle-free model — immune to orbit leakage · {activeMeta.archSummary}.
           </span>
         </div>
       )}
@@ -375,6 +380,23 @@ export default function AnalysisPage() {
                   <button
                     type="button"
                     role="tab"
+                    aria-selected={activeTab === 'explain_v3'}
+                    onClick={() => setActiveTab('explain_v3')}
+                    className={`px-3.5 py-2 text-xs font-medium border-b-2 transition-colors duration-micro cursor-pointer flex items-center gap-1.5 whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-cool active:translate-y-px disabled:opacity-45 ${activeTab === 'explain_v3'
+                      ? 'border-cool text-cool'
+                      : 'border-transparent text-muted hover:text-ink'
+                      }`}
+                  >
+                    <span>Native v3 Explainability</span>
+                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-paper-2 border border-rule text-accent">
+                      v3
+                    </span>
+                    {explainV3Data && <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-ok" />}
+                  </button>
+
+                  <button
+                    type="button"
+                    role="tab"
                     aria-selected={activeTab === 'gradcam'}
                     onClick={() => setActiveTab('gradcam')}
                     className={`px-3.5 py-2 text-xs font-medium border-b-2 transition-colors duration-micro cursor-pointer flex items-center gap-1.5 whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-cool active:translate-y-px disabled:opacity-45 ${activeTab === 'gradcam'
@@ -438,6 +460,17 @@ export default function AnalysisPage() {
                 </div>
 
                 <div className="p-4 sm:p-5">
+                  {activeTab === 'explain_v3' && (
+                    <ExplainV3Panel
+                      explainData={explainV3Data}
+                      band1={chip.band_1}
+                      band2={chip.band_2}
+                      loading={explainV3Loading}
+                      onCompute={handleExplainV3}
+                      onReset={() => setExplainV3Data(null)}
+                    />
+                  )}
+
                   {activeTab === 'gradcam' && (
                     <div className="space-y-4">
                       <div className="p-3 rounded-pill bg-paper-3 border border-rule text-xs text-muted flex items-center justify-between flex-wrap gap-2">

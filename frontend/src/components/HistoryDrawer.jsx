@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { Link } from 'react-router-dom';
-import { getHistory } from '../api';
+import { getHistory, submitPredictionReview, downloadAuditCsv } from '../api';
 
 function formatReadableTime(isoStr) {
   if (!isoStr) return 'Unknown';
@@ -23,6 +23,7 @@ function formatReadableTime(isoStr) {
 
 export function formatModelUsed(modelUsed) {
   if (!modelUsed) return 'ResNet50 (v1)';
+  if (modelUsed === 'ensemble_v3_lite' || modelUsed === 'v3-lite') return 'Fast 4-Model (v3-lite)';
   if (modelUsed === 'ensemble_v3' || modelUsed === 'v3') return 'Ensemble (v3)';
   if (modelUsed === 'ensemble_v2' || modelUsed === 'v2') return 'Ensemble (v2)';
   if (modelUsed === 'resnet50' || modelUsed === 'v1') return 'ResNet50 (v1)';
@@ -36,6 +37,19 @@ export default function HistoryDrawer({ isOpen, onClose }) {
   const [error, setError] = useState(null);
   const [isDisabled, setIsDisabled] = useState(false);
   const [expandedId, setExpandedId] = useState(null);
+  const [savingReviewId, setSavingReviewId] = useState(null);
+
+  const handleReviewItem = useCallback(async (id, label) => {
+    setSavingReviewId(id);
+    try {
+      const updated = await submitPredictionReview(id, label);
+      setHistory((prev) => prev.map((row) => (row.id === id ? { ...row, ...updated } : row)));
+    } catch (err) {
+      setError(err.message || 'Failed to save review');
+    } finally {
+      setSavingReviewId(null);
+    }
+  }, []);
 
   const fetchHistory = useCallback(async () => {
     setLoading(true);
@@ -120,6 +134,16 @@ export default function HistoryDrawer({ isOpen, onClose }) {
                 </div>
 
                 <div className="flex items-center gap-1.5">
+                  {history.length > 0 && !isDisabled && (
+                    <button
+                      type="button"
+                      onClick={() => downloadAuditCsv(false).catch((err) => setError(err.message))}
+                      title="Export retraining-ready audit CSV"
+                      className="px-2 py-1 rounded-md bg-paper-2 hover:bg-paper-3 text-ink-2 hover:text-ink border border-rule text-[11px] font-medium transition-colors whitespace-nowrap"
+                    >
+                      Export Audit CSV
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={fetchHistory}
@@ -250,6 +274,17 @@ export default function HistoryDrawer({ isOpen, onClose }) {
                                 <span className="text-xs font-mono px-1.5 py-0.5 rounded bg-paper-2 border border-rule text-ink-2">
                                   {item.inc_angle != null ? `${item.inc_angle.toFixed(1)}°` : 'N/A'}
                                 </span>
+                                {item.analyst_label ? (
+                                  <span className="badge badge-ok text-[10px]">
+                                    Verified: {item.analyst_label}
+                                  </span>
+                                ) : (
+                                  item.confidence < 0.87 && (
+                                    <span className="badge border-accent/40 bg-accent-soft text-accent text-[10px]">
+                                      Needs Review
+                                    </span>
+                                  )
+                                )}
                               </div>
 
                               <div className="flex items-center gap-3 text-xs text-muted flex-wrap">
@@ -278,6 +313,27 @@ export default function HistoryDrawer({ isOpen, onClose }) {
                               </svg>
                             </div>
                           </button>
+
+                          {!item.analyst_label && item.confidence < 0.87 && !isExpanded && (
+                            <div className="px-3.5 pb-2.5 pt-0 flex items-center justify-between gap-2 text-xs">
+                              <span className="text-[11px] text-accent">Quick HITL triage:</span>
+                              <div className="flex items-center gap-1.5">
+                                {['Ship', 'Iceberg'].map((opt) => (
+                                  <button
+                                    key={opt}
+                                    type="button"
+                                    disabled={savingReviewId === item.id}
+                                    onClick={() => handleReviewItem(item.id, opt)}
+                                    className="px-2 py-0.5 rounded border border-rule bg-paper-2 hover:border-rule-2 text-[11px] text-ink-2 hover:text-ink cursor-pointer"
+                                  >
+                                    {item.predicted_class?.toLowerCase() === opt.toLowerCase()
+                                      ? `Confirm ${opt}`
+                                      : `Override ${opt}`}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
 
                           <AnimatePresence>
                             {isExpanded && (
@@ -340,6 +396,41 @@ export default function HistoryDrawer({ isOpen, onClose }) {
                                   <div className="flex justify-between py-0.5">
                                     <span className="text-muted">Source endpoint</span>
                                     <span className="text-ok">POST /api/{item.source}</span>
+                                  </div>
+                                </div>
+
+                                <div className="pt-2 border-t border-rule font-sans space-y-1.5">
+                                  <div className="flex items-center justify-between text-xs">
+                                    <span className="text-muted font-medium">Analyst HITL Triage</span>
+                                    {item.analyst_label && (
+                                      <span className="text-ok font-medium">
+                                        {item.analyst_label}
+                                        {item.analyst_label.toLowerCase() !== item.predicted_class.toLowerCase() ? ' (Override)' : ' (Confirmed)'}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    {['Ship', 'Iceberg'].map((labelOpt) => {
+                                      const isPick = item.predicted_class?.toLowerCase() === labelOpt.toLowerCase();
+                                      const isSelected = item.analyst_label === labelOpt;
+                                      return (
+                                        <button
+                                          key={labelOpt}
+                                          type="button"
+                                          disabled={savingReviewId === item.id}
+                                          onClick={() => handleReviewItem(item.id, labelOpt)}
+                                          className={`flex-1 py-1 px-2 rounded text-xs font-medium border cursor-pointer transition-colors disabled:opacity-50 ${
+                                            isSelected
+                                              ? labelOpt === 'Ship'
+                                                ? 'bg-cool-soft border-cool text-cool'
+                                                : 'bg-accent-soft border-accent text-accent'
+                                              : 'bg-paper-3 border-rule text-ink-2 hover:text-ink'
+                                          }`}
+                                        >
+                                          {isPick ? `Confirm ${labelOpt}` : `Override ${labelOpt}`}
+                                        </button>
+                                      );
+                                    })}
                                   </div>
                                 </div>
 
