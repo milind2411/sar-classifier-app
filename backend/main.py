@@ -47,6 +47,8 @@ def _prewarm_gradcam():
     try:
         GradCamService._ensure_loaded()
         logger.info("[Grad-CAM] Background pre-warming finished.")
+    except ImportError:
+        logger.info("Grad-CAM disabled: TensorFlow runtime not installed (use /api/predict/explain-v3)")
     except FileNotFoundError:
         logger.info("Grad-CAM disabled: model file not found")
     except Exception as e:

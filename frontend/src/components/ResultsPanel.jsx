@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { motion, useMotionValue, useSpring, useReducedMotion } from 'framer-motion';
 import { useChip } from '../context/ChipContext';
 import {
+  DEFAULT_V3_LITE_WEIGHTS,
   DEFAULT_V3_WEIGHTS,
   getModelMeta,
   getReviewThreshold,
@@ -47,15 +48,27 @@ export default function ResultsPanel({
   chip,
 }) {
   const shouldReduceMotion = useReducedMotion();
-  const { selectedModel, modelsInfo } = useChip();
+  const { selectedModel, modelsInfo, handleReviewPrediction, reviewSaving } = useChip();
+  const [noteDraft, setNoteDraft] = useState('');
   const activeModelVersion = result?.model_version || selectedModel;
   const modelMeta = getModelMeta(activeModelVersion);
   const isEnsemble = modelMeta.hasEnsembleVotes;
-  const v3Weights = modelsInfo?.v3?.weights || DEFAULT_V3_WEIGHTS;
+  const activeWeights =
+    activeModelVersion === 'v3-lite'
+      ? modelsInfo?.v3_lite?.weights || DEFAULT_V3_LITE_WEIGHTS
+      : modelsInfo?.v3?.weights || DEFAULT_V3_WEIGHTS;
   const dynamicThreshold =
     result?.review_threshold ??
-    (activeModelVersion === 'v3' ? modelsInfo?.v3?.review_threshold : null) ??
+    (activeModelVersion === 'v3'
+      ? modelsInfo?.v3?.review_threshold
+      : activeModelVersion === 'v3-lite'
+        ? modelsInfo?.v3_lite?.review_threshold
+        : null) ??
     getReviewThreshold(result, activeModelVersion);
+
+  useEffect(() => {
+    setNoteDraft(result?.analyst_notes || '');
+  }, [result?.prediction_id, result?.probability_iceberg]);
 
   // Standby state: Target loaded but unclassified
   if (!result && !loading) {
@@ -211,27 +224,113 @@ export default function ResultsPanel({
         </div>
       )}
 
-      {/* ── Per-Model Votes & Meta-Learner Weights for v2 / v3 Ensemble ── */}
+      {/* ── Mondrian Conformal Prediction Set Guarantee ── */}
+      {result.conformal && (
+        <div
+          className={`px-3.5 py-2.5 rounded-pill border text-xs flex items-center justify-between gap-2 flex-wrap ${
+            result.conformal.is_ambiguous
+              ? 'bg-accent-soft border-accent/45 text-ink'
+              : 'bg-paper-3 border-rule text-ink'
+          }`}
+        >
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-muted">Conformal set:</span>
+            {result.conformal.prediction_set?.length === 1 ? (
+              <span
+                className={`badge font-mono font-semibold ${
+                  result.conformal.prediction_set[0] === 'Iceberg' ? 'badge-iceberg' : 'badge-ship'
+                }`}
+              >
+                {`{${result.conformal.prediction_set[0]}}`}
+              </span>
+            ) : (
+              <span className="badge font-mono font-semibold border-accent bg-accent-soft text-accent">
+                {result.conformal.prediction_set?.length === 2
+                  ? '{Ship, Iceberg} — Escalate'
+                  : '{} — Escalate'}
+              </span>
+            )}
+          </div>
+          <span className="num text-[11px] font-mono text-muted">
+            &alpha;_ice = {((result.conformal.alpha_iceberg ?? 0.02) * 100).toFixed(0)}% · &alpha;_ship ={' '}
+            {((result.conformal.alpha_ship ?? 0.05) * 100).toFixed(0)}%
+          </span>
+        </div>
+      )}
+
+      {/* ── Quick HITL Triage (Confirm / Override) for Flagged or Ambiguous Targets ── */}
+      {(result.needs_review === true || result.conformal?.is_ambiguous === true || result.analyst_label) && (
+        <div className="p-3 rounded-md bg-paper-3 border border-rule-2 space-y-2 text-xs">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="font-medium text-ink-2">Analyst HITL Triage</span>
+            {result.analyst_label ? (
+              <span className="badge badge-ok font-medium">
+                Verified: {result.analyst_label}
+              </span>
+            ) : (
+              <span className="text-[11px] text-accent">Awaiting operator verification</span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            {['Ship', 'Iceberg'].map((labelOption) => {
+              const isModelPick =
+                result.predicted_class?.toLowerCase() === labelOption.toLowerCase();
+              const isChosen = result.analyst_label === labelOption;
+              return (
+                <button
+                  key={labelOption}
+                  type="button"
+                  disabled={reviewSaving}
+                  onClick={() => handleReviewPrediction(result.prediction_id ?? null, labelOption, noteDraft)}
+                  className={`px-3 py-1.5 rounded text-xs font-medium border transition-colors cursor-pointer disabled:opacity-50 ${
+                    isChosen
+                      ? labelOption === 'Ship'
+                        ? 'bg-cool-soft border-cool text-cool font-semibold'
+                        : 'bg-accent-soft border-accent text-accent font-semibold'
+                      : 'bg-paper-2 border-rule text-ink-2 hover:border-rule-2 hover:text-ink'
+                  }`}
+                >
+                  {isModelPick ? `Confirm ${labelOption}` : `Override: ${labelOption}`}
+                </button>
+              );
+            })}
+
+            <input
+              type="text"
+              value={noteDraft}
+              onChange={(e) => setNoteDraft(e.target.value)}
+              placeholder="Optional triage note…"
+              aria-label="Analyst review note"
+              className="flex-1 min-w-[140px] px-2.5 py-1 rounded bg-paper-2 border border-rule text-ink text-xs"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* ── Per-Model Votes & Meta-Learner Weights for v2 / v3 / v3-lite Ensemble ── */}
       {result.models && (
         <div className="space-y-2 pt-1 border-t border-rule">
           <div className="flex items-center justify-between text-xs text-muted">
             <span className="font-medium text-ink-2">
               {activeModelVersion === 'v3'
                 ? '6-Model Hybrid Vote Breakdown (v3)'
-                : `Ensemble model votes (${activeModelVersion})`}
+                : activeModelVersion === 'v3-lite'
+                  ? '4-Model Native Vote Breakdown (v3-lite)'
+                  : `Ensemble model votes (${activeModelVersion})`}
             </span>
             <span>8-view TTA calibrated</span>
           </div>
           <div className="bg-paper-3 border border-rule rounded-pill divide-y divide-rule text-xs overflow-hidden">
             {Object.entries(result.models)
-              .sort(([a], [b]) => (v3Weights[b] ?? 0) - (v3Weights[a] ?? 0))
+              .sort(([a], [b]) => (activeWeights[b] ?? 0) - (activeWeights[a] ?? 0))
               .map(([name, vote]) => {
                 const vm = getVoteModelMeta(name);
                 const prob = vote?.probability_iceberg ?? 0;
                 const voteIceberg = prob >= 0.5;
                 const weightVal =
-                  activeModelVersion === 'v3'
-                    ? v3Weights[name]
+                  activeModelVersion === 'v3' || activeModelVersion === 'v3-lite'
+                    ? activeWeights[name]
                     : 0.5;
                 return (
                   <div key={name} className="px-3 py-2 flex items-center gap-2.5">

@@ -436,3 +436,418 @@ def test_get_models_and_health_endpoints(monkeypatch, tmp_path):
     b1, b2 = _chip_arrays(seed=3)
     r_over = client.post("/api/predict/batch", json={"chips": [{"band_1": b1, "band_2": b2}] * 51})
     assert r_over.status_code == 422
+
+
+def _sample_v3_lite_block():
+    return {
+        "version": "v3-lite",
+        "uses_inc_angle": False,
+        "tta_views": 8,
+        "review_threshold": 0.87,
+        "stack_mode": "logit_stack_l2",
+        "nested_cv_metrics": {"full_accuracy": 0.91833, "full_auc": 0.97637},
+        "temperatures": {
+            "small_cnn_raw": 0.5,
+            "convnext_tiny": 1.0,
+            "densenet121_crop45": 0.8,
+            "xgb_angle_free": 1.0,
+        },
+        "meta_learner": {
+            "type": "logistic_regression_l2",
+            "use_regime_features": False,
+            "feature_order": [
+                "small_cnn_raw",
+                "convnext_tiny",
+                "densenet121_crop45",
+                "xgb_angle_free",
+            ],
+            "weights": [0.2, 0.5, 0.1, 0.3],
+            "intercept": 0.1,
+        },
+        "conformal": {
+            "method": "mondrian_split_conformal",
+            "alpha_iceberg": 0.02,
+            "alpha_ship": 0.05,
+            "q_iceberg": 0.89,
+            "q_ship": 0.72,
+        },
+    }
+
+
+def test_v3_lite_skips_v2_sessions_and_upgrades_cleanly(monkeypatch, tmp_path):
+    """v3-lite loads only 4 native models, ignores missing v2 ONNX, and upgrades incrementally."""
+    cfg = _sample_v3_config()
+    cfg["v3_lite"] = _sample_v3_lite_block()
+    _write_stub_v3_dir(tmp_path, cfg)
+    # Remove v2 ONNX files so full v3 is unavailable while v3-lite stays available
+    (tmp_path / "v2_eff.onnx").unlink()
+    (tmp_path / "v2_cnn.onnx").unlink()
+
+    monkeypatch.setattr(inference_v3, "MODELS_DIR", tmp_path)
+    monkeypatch.setattr(predict_module.inference_v1, "MODEL_PATH", tmp_path / "missing_v1.onnx")
+    monkeypatch.setattr(predict_module.SARClassifierV2, "is_available", classmethod(lambda cls: False))
+    _reset_v3_singleton()
+
+    loaded_paths = []
+
+    class _FakeInput:
+        name = "sar_image_input"
+
+    class _FakeOutput:
+        def __init__(self, name):
+            self.name = name
+
+    class _CountingSession:
+        def __init__(self, path, *args, **kwargs):
+            self.fn = Path(path).name
+            loaded_paths.append(self.fn)
+
+        def get_inputs(self):
+            return [_FakeInput()]
+
+        def get_outputs(self):
+            return [_FakeOutput("logit")]
+
+        def run(self, out_names, _feeds):
+            assert out_names == ["logit"]
+            if self.fn.startswith("small_f"):
+                return [np.full((8,), 1.0, dtype=np.float32)]
+            if self.fn == "convnext.onnx":
+                return [np.full((8,), 2.0, dtype=np.float32)]
+            if self.fn == "densenet.onnx":
+                return [np.full((8,), 0.8, dtype=np.float32)]
+            if self.fn in ("v2_eff.onnx", "v2_cnn.onnx"):
+                return [np.full((8, 1), 0.75, dtype=np.float32)]
+            raise AssertionError(self.fn)
+
+    class _FakeBooster:
+        def load_model(self, _path):
+            pass
+
+        def predict(self, _dmat, output_margin=False):
+            return np.array([-0.4], dtype=np.float32)
+
+    monkeypatch.setattr(inference_v3.ort, "InferenceSession", _CountingSession)
+    monkeypatch.setattr(inference_v3.xgb, "Booster", _FakeBooster)
+
+    try:
+        assert SARClassifierV3.is_available() is False
+        assert SARClassifierV3.is_available_lite() is True
+        assert predict_module.resolve_default_model() == "v3-lite"
+
+        r_models = client.get("/api/models")
+        assert r_models.status_code == 200
+        m_body = r_models.json()
+        assert m_body["default_model"] == "v3-lite"
+        assert m_body["available_models"] == ["v3-lite"]
+        assert set(m_body["v3_lite"]["members"]) == {
+            "small_cnn_raw",
+            "convnext_tiny",
+            "densenet121_crop45",
+            "xgb_angle_free",
+        }
+
+        b1, b2 = _chip_arrays(seed=21)
+        out_lite = SARClassifierV3.predict_lite(b1, b2, inc_angle=40.0)
+        assert len(loaded_paths) == 7  # 5 small_cnn + 1 convnext + 1 densenet (no v2!)
+        assert set(out_lite["models"]) == {
+            "small_cnn_raw",
+            "convnext_tiny",
+            "densenet121_crop45",
+            "xgb_angle_free",
+        }
+
+        # z = 0.1 + 0.2*(1/0.5) + 0.5*(2/1.0) + 0.1*(0.8/0.8) + 0.3*(-0.4/1.0) = 1.48
+        expected_z = 0.1 + 0.2 * 2.0 + 0.5 * 2.0 + 0.1 * 1.0 + 0.3 * (-0.4)
+        expected_p = 1.0 / (1.0 + np.exp(-expected_z))
+        assert out_lite["probability_iceberg"] == pytest.approx(expected_p, abs=1e-6)
+        assert out_lite["conformal"]["prediction_set"] == ["Iceberg"]
+        assert out_lite["conformal"]["is_ambiguous"] is False
+
+        # Restore v2 files and upgrade to full v3; only the 2 missing v2 sessions should load
+        (tmp_path / "v2_eff.onnx").write_bytes(b"stub")
+        (tmp_path / "v2_cnn.onnx").write_bytes(b"stub")
+        SARClassifierV3.load(lite=False)
+        assert len(loaded_paths) == 9  # +2 v2 sessions, never reloaded the 7 native ones
+    finally:
+        _reset_v3_singleton()
+
+
+def test_v3_lite_router_endpoints(monkeypatch):
+    """Verify ?model=v3-lite routes work across /predict, /predict/batch, and /predict/upload."""
+    b1, b2 = _chip_arrays(seed=22)
+    payload = {"band_1": b1, "band_2": b2}
+    fake_lite = {
+        "probability_iceberg": 0.55,
+        "predicted_class": "iceberg",
+        "confidence": 0.55,
+        "needs_review": True,
+        "review_threshold": 0.87,
+        "models": {
+            "convnext_tiny": {"probability_iceberg": 0.58, "raw_tta_probability": 0.57, "orientation_spread": 0.03},
+        },
+        "conformal": {
+            "prediction_set": ["Ship", "Iceberg"],
+            "alpha_iceberg": 0.02,
+            "alpha_ship": 0.05,
+            "is_ambiguous": True,
+            "q_iceberg": 0.893,
+            "q_ship": 0.725,
+        },
+    }
+    monkeypatch.setattr(predict_module, "log_prediction", lambda **kw: None)
+    monkeypatch.setattr(predict_module.SARClassifierV3, "predict_lite", lambda *a, **k: fake_lite)
+
+    r_single = client.post("/api/predict?model=v3-lite", json=payload)
+    assert r_single.status_code == 200
+    assert r_single.json()["model_version"] == "v3-lite"
+    assert r_single.json()["conformal"]["prediction_set"] == ["Ship", "Iceberg"]
+    assert r_single.json()["conformal"]["is_ambiguous"] is True
+
+    r_batch = client.post("/api/predict/batch?model=v3-lite", json={"chips": [payload]})
+    assert r_batch.status_code == 200
+    assert r_batch.json()["results"][0]["model_version"] == "v3-lite"
+
+    r_upload = client.post(
+        "/api/predict/upload?model=v3-lite",
+        files={"file": ("chip.json", json.dumps(payload).encode("utf-8"), "application/json")},
+    )
+    assert r_upload.status_code == 200
+    assert r_upload.json()["model_version"] == "v3-lite"
+
+
+def test_mondrian_conformal_sets_and_calibration():
+    """Verify Mondrian finite-sample quantile calibration and singleton vs ambiguous prediction sets."""
+    from conformal import compute_conformal_prediction_set, fit_mondrian_conformal
+
+    rng = np.random.default_rng(42)
+    y_true = np.array([1] * 200 + [0] * 200)
+    probs = np.concatenate([rng.uniform(0.65, 0.99, 200), rng.uniform(0.01, 0.35, 200)])
+
+    cal = fit_mondrian_conformal(probs, y_true, alpha_iceberg=0.02, alpha_ship=0.05)
+    assert cal["empirical_coverage"]["iceberg"] >= 0.98
+    assert cal["empirical_coverage"]["ship"] >= 0.95
+
+    # Singleton iceberg
+    c_ice = compute_conformal_prediction_set(0.95, q_iceberg=0.89, q_ship=0.72)
+    assert c_ice["prediction_set"] == ["Iceberg"]
+    assert c_ice["is_ambiguous"] is False
+
+    # Singleton ship
+    c_ship = compute_conformal_prediction_set(0.05, q_iceberg=0.89, q_ship=0.72)
+    assert c_ship["prediction_set"] == ["Ship"]
+    assert c_ship["is_ambiguous"] is False
+
+    # Ambiguous overlap {Ship, Iceberg}
+    c_amb = compute_conformal_prediction_set(0.55, q_iceberg=0.89, q_ship=0.72)
+    assert c_amb["prediction_set"] == ["Ship", "Iceberg"]
+    assert c_amb["is_ambiguous"] is True
+
+
+def test_treeshap_additive_identity_and_eigencam_bounds(monkeypatch):
+    """Verify TreeSHAP additivity (sum(contribs) == margin), Eigen-CAM 75x75 [0, 1] bounds, and /explain-v3."""
+    from explain_v3 import ExplainV3Service, compute_eigencam_from_spatial
+    from preprocessing.feature_extraction import get_feature_names
+
+    b1, b2 = _chip_arrays(seed=33)
+    n_feats = len(get_feature_names())
+
+    # 1. TreeSHAP additive check against deterministic mock booster
+    raw_contribs = np.linspace(-0.08, 0.12, n_feats + 1, dtype=np.float32)
+
+    class _MockShapBooster:
+        def predict(self, _dmat, pred_contribs=False, output_margin=False):
+            if pred_contribs:
+                return raw_contribs.reshape(1, -1)
+            if output_margin:
+                return np.array([float(raw_contribs.sum())], dtype=np.float32)
+            return np.array([0.5], dtype=np.float32)
+
+    monkeypatch.setattr(inference_v3.SARClassifierV3, "_xgb_booster", _MockShapBooster())
+    shap_out = ExplainV3Service.compute_shap_xgb(b1, b2)
+    assert shap_out["base_bias"] == pytest.approx(float(raw_contribs[-1]), abs=1e-5)
+    assert shap_out["raw_margin"] == pytest.approx(float(raw_contribs.sum()), abs=1e-4)
+    assert len(shap_out["top_positive"]) <= 8
+    assert len(shap_out["top_negative"]) <= 8
+    assert all(item["shap_value"] > 0 for item in shap_out["top_positive"])
+    assert all(item["shap_value"] < 0 for item in shap_out["top_negative"])
+
+    # 2. Eigen-CAM SVD math + [0, 1] normalization + PNG overlay
+    spatial = np.random.default_rng(5).normal(0.5, 1.0, (768, 4, 4)).astype(np.float32)
+    cam = compute_eigencam_from_spatial(spatial)
+    assert cam.shape == (75, 75)
+    assert float(cam.min()) >= 0.0
+    assert float(cam.max()) <= 1.0
+
+    class _FakeInput:
+        name = "sar_image_input"
+
+    class _FakeOutput:
+        def __init__(self, name):
+            self.name = name
+
+    class _FakeCamSess:
+        def get_inputs(self):
+            return [_FakeInput()]
+
+        def get_outputs(self):
+            return [_FakeOutput("logit"), _FakeOutput("/core/backbone/stages/stages.3/blocks/blocks.2/Add_output_0")]
+
+        def run(self, out_names, feeds):
+            arr = next(iter(feeds.values()))
+            assert arr.shape == (1, 75, 75, 3)
+            assert len(out_names) == 2
+            return [np.array([1.25], dtype=np.float32), spatial[None, ...]]
+
+    monkeypatch.setattr(inference_v3.SARClassifierV3, "_sessions", {"convnext_tiny": [_FakeCamSess()]})
+    monkeypatch.setattr(inference_v3.SARClassifierV3, "predict", lambda *a, **k: {
+        "probability_iceberg": 0.88,
+        "predicted_class": "iceberg",
+        "confidence": 0.88,
+        "needs_review": False,
+        "review_threshold": 0.84,
+        "models": {"convnext_tiny": {"probability_iceberg": 0.88, "raw_tta_probability": 0.86, "orientation_spread": 0.02}},
+    })
+    monkeypatch.setattr(predict_module, "log_prediction", lambda **kw: None)
+
+    r_exp = client.post("/api/predict/explain-v3", json={"band_1": b1, "band_2": b2})
+    assert r_exp.status_code == 200
+    eb = r_exp.json()
+    hm = np.asarray(eb["eigencam"]["heatmap"])
+    assert hm.shape == (75, 75)
+    assert float(hm.min()) >= 0.0 and float(hm.max()) <= 1.0
+    assert eb["eigencam"]["overlay_png_base64"].startswith("data:image/png;base64,")
+
+    r_comb = client.post("/api/predict?model=v3&include_explain=true", json={"band_1": b1, "band_2": b2})
+    assert r_comb.status_code == 200
+    assert r_comb.json()["explain_v3"]["tree_shap"]["raw_margin"] == pytest.approx(float(raw_contribs.sum()), abs=1e-4)
+    _reset_v3_singleton()
+
+
+def test_real_treeshap_and_eigencam_and_v3_lite_end_to_end():
+    """Verify real shipped XGBoost TreeSHAP additivity, ConvNeXt Eigen-CAM, and v3-lite conformal output."""
+    if not SARClassifierV3.is_available_lite():
+        pytest.skip("v3-lite artifacts not fully present locally; skipping real-artifact check.")
+    import xgboost as xgb
+    from explain_v3 import ExplainV3Service, _get_xgb_booster
+    from preprocessing.feature_extraction import extract_features_dict
+
+    _reset_v3_singleton()
+    b1, b2 = _chip_arrays(seed=27)
+
+    lite_out = SARClassifierV3.predict_lite(b1, b2, inc_angle=None)
+    assert 0.0 <= lite_out["probability_iceberg"] <= 1.0
+    assert set(lite_out["models"]) == {"small_cnn_raw", "convnext_tiny", "densenet121_crop45", "xgb_angle_free"}
+    assert "conformal" in lite_out
+    assert lite_out["conformal"]["prediction_set"] in (["Ship"], ["Iceberg"], ["Ship", "Iceberg"], [])
+
+    explain = ExplainV3Service.explain(b1, b2)
+    booster = _get_xgb_booster()
+    feats = extract_features_dict(b1, b2)
+    dmat = xgb.DMatrix(
+        np.array(list(feats.values()), dtype=np.float32).reshape(1, -1),
+        feature_names=[f"f{i}" for i in range(len(feats))],
+    )
+    direct_margin = float(booster.predict(dmat, output_margin=True)[0])
+    assert explain["tree_shap"]["raw_margin"] == pytest.approx(direct_margin, abs=1e-4)
+
+    hm = np.asarray(explain["eigencam"]["heatmap"])
+    assert hm.shape == (75, 75)
+    assert np.isfinite(hm).all()
+    assert float(hm.min()) >= 0.0 and float(hm.max()) <= 1.0
+
+
+def test_missing_tensorflow_graceful_prewarm_and_503_recommends_explain_v3(caplog, monkeypatch):
+    """When TensorFlow is absent (slim production container), _prewarm_gradcam logs INFO and /gradcam returns 503."""
+    import logging
+    import sys
+    from gradcam import GradCamService
+    from main import _prewarm_gradcam
+
+    monkeypatch.setitem(sys.modules, "tensorflow", None)
+    monkeypatch.setattr(GradCamService, "_model", None)
+    monkeypatch.setattr(GradCamService, "_tf", None)
+
+    with caplog.at_level(logging.INFO):
+        _prewarm_gradcam()
+
+    info_msgs = [rec.message for rec in caplog.records if rec.levelno == logging.INFO]
+    error_msgs = [rec.message for rec in caplog.records if rec.levelno >= logging.ERROR]
+    assert any("TensorFlow runtime not installed" in m for m in info_msgs)
+    assert not any("Grad-CAM" in m for m in error_msgs)
+
+    b1, b2 = _chip_arrays(seed=39)
+    r_gc = client.post("/api/predict/gradcam", json={"band_1": b1, "band_2": b2, "inc_angle": 38.0})
+    assert r_gc.status_code == 503
+    assert "/api/predict/explain-v3" in r_gc.json()["detail"]
+
+    prod_req = (Path(__file__).resolve().parents[1] / "requirements-prod.txt").read_text(encoding="utf-8")
+    for banned in ("tensorflow", "matplotlib", "pytest", "httpx"):
+        assert banned not in prod_req.lower()
+
+
+def test_hitl_migration_review_patch_and_csv_export(monkeypatch, tmp_path):
+    """Verify safe ALTER TABLE migration, PATCH /api/history/{id}/review, and CSV audit export."""
+    import csv
+    import io
+    import sqlite3
+    import history
+
+    legacy_db = tmp_path / "legacy_predictions.db"
+    with sqlite3.connect(legacy_db) as conn:
+        conn.execute(
+            """
+            CREATE TABLE predictions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp TEXT NOT NULL,
+                predicted_class TEXT NOT NULL,
+                probability_iceberg REAL NOT NULL,
+                confidence REAL NOT NULL,
+                inc_angle REAL,
+                model_used TEXT NOT NULL,
+                source TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO predictions (timestamp, predicted_class, probability_iceberg, confidence, inc_angle, model_used, source)
+            VALUES ('2026-11-27T00:00:00Z', 'ship', 0.35, 0.65, NULL, 'ensemble_v3_lite', 'predict')
+            """
+        )
+        conn.commit()
+
+    old_db = history.get_db_path()
+    monkeypatch.setenv("PREDICTIONS_DB_PATH", str(legacy_db))
+    try:
+        history.set_db_path(legacy_db)
+        rows = history.get_history(limit=10)
+        assert len(rows) == 1
+        assert rows[0]["analyst_label"] is None
+
+        monkeypatch.setenv("HISTORY_ENABLED", "true")
+        r_rev = client.patch(
+            f"/api/history/{rows[0]['id']}/review",
+            json={"analyst_label": "Iceberg", "analyst_notes": "=cmd_check confirmed multi-keel"},
+        )
+        assert r_rev.status_code == 200
+        body = r_rev.json()
+        assert body["analyst_label"] == "Iceberg"
+        assert body["reviewed_at"] is not None
+
+        r_404 = client.patch("/api/history/999999/review", json={"analyst_label": "Ship"})
+        assert r_404.status_code == 404
+
+        r_csv = client.get("/api/history/export?format=csv")
+        assert r_csv.status_code == 200
+        assert "text/csv" in r_csv.headers["content-type"]
+        parsed = list(csv.DictReader(io.StringIO(r_csv.text)))
+        assert len(parsed) == 1
+        assert parsed[0]["analyst_label"] == "Iceberg"
+        assert parsed[0]["ground_truth_binary"] == "1"
+        assert parsed[0]["is_override"] == "true"
+        assert parsed[0]["analyst_notes"].startswith("'=cmd_check")
+    finally:
+        history.set_db_path(old_db)
+
+

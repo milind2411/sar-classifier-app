@@ -183,6 +183,7 @@ export default function ScenePage() {
           review_threshold: data.review_threshold,
           model_version: data.model_version,
           models: data.models,
+          conformal: data.conformal,
         };
       } catch {
         // Keep partial verdicts when one target fails
@@ -346,7 +347,7 @@ export default function ScenePage() {
               ref={fileInputRef}
               id="scene-file-input"
               type="file"
-              accept=".npz,.json"
+              accept=".npz,.json,.tif,.tiff"
               className="hidden"
               onChange={handleFileInput}
             />
@@ -371,10 +372,10 @@ export default function ScenePage() {
                 <div>
                   <p className="text-ink font-semibold text-base">Drop a SAR scene file</p>
                   <p className="text-muted text-sm mt-1">
-                    Accepts <code className="text-cool">.npz</code> or <code className="text-cool">.json</code> up to 50 MB
+                    Accepts <code className="text-cool">.npz</code>, <code className="text-cool">.json</code>, or dual-band GeoTIFF (<code className="text-cool">.tif/.tiff</code>) up to 50 MB
                   </p>
                   <p className="text-muted text-xs mt-1">
-                    Must contain <code className="text-ink-2">band_1</code>, <code className="text-ink-2">band_2</code> (2-D arrays) and <code className="text-ink-2">inc_angle</code>
+                    Must contain <code className="text-ink-2">band_1</code> (HH) &amp; <code className="text-ink-2">band_2</code> (HV) 2-D rasters (GeoTIFF ground spacing &amp; bounds auto-extracted)
                   </p>
                 </div>
 
@@ -580,16 +581,19 @@ export default function ScenePage() {
               <span>
                 <strong>Speed notice for Model {selectedModel}:</strong>{' '}
                 {selectedModel === 'v3'
-                  ? `The v3 hybrid ensemble runs 6-model 8-view TTA (~1.5 s per chip on CPU). Classifying ${manifest.targets.length} targets takes roughly ${Math.max(2, Math.round(manifest.targets.length * 1.5))} seconds.`
-                  : `The v2 ensemble runs 8-view TTA per chip (~0.10 to 0.16 s each). Classifying ${manifest.targets.length} targets takes roughly ${Math.max(1, manifest.targets.length * 0.13).toFixed(1)} seconds.`}
+                  ? `The v3 hybrid ensemble runs 6-model 8-view TTA (~0.75 s per chip on CPU). Classifying ${manifest.targets.length} targets takes roughly ${Math.max(2, Math.round(manifest.targets.length * 0.8))} seconds.`
+                  : selectedModel === 'v3-lite'
+                    ? `v3-lite skips 7x7 Lee and legacy v2 branches (4 native models). Classifying ${manifest.targets.length} targets takes roughly ${Math.max(1, Math.round(manifest.targets.length * 0.6))} seconds.`
+                    : `The v2 ensemble runs 8-view TTA per chip (~0.25 s each). Classifying ${manifest.targets.length} targets takes roughly ${Math.max(1, manifest.targets.length * 0.25).toFixed(1)} seconds.`}
               </span>
             </div>
           )}
 
           {stats && (
-            <div className="console-panels grid-cols-2 sm:grid-cols-5">
+            <div className="console-panels grid-cols-2 sm:grid-cols-3 lg:grid-cols-6">
               {[
                 { label: 'Scene size', value: `${manifest.scene_rows}x${manifest.scene_cols} px`, color: 'text-ink' },
+                { label: 'Pixel spacing', value: `${(manifest.pixel_spacing_m ?? 10).toFixed(1)} m/px`, color: 'text-ink-2' },
                 { label: 'CFAR detections', value: manifest.num_detections, color: 'text-ink-2' },
                 { label: 'Ships detected', value: stats.ships, color: 'text-cool' },
                 { label: 'Icebergs detected', value: stats.icebergs, color: 'text-accent' },
@@ -703,6 +707,7 @@ export default function ScenePage() {
             {selectedTarget && (
               <TargetInspector
                 target={selectedTarget}
+                pixelSpacingM={manifest.pixel_spacing_m ?? 10}
                 verdict={verdicts[selectedTarget.target_id]}
                 colormap={colormap}
                 onTriage={() => handleTriage(selectedTarget)}
@@ -821,12 +826,14 @@ function TargetCard({ target, verdict, isSelected, colormap, onSelect, onTriage 
   );
 }
 
-function TargetInspector({ target, verdict, colormap, onTriage, onClose }) {
+function TargetInspector({ target, pixelSpacingM = 10, verdict, colormap, onTriage, onClose }) {
   const shouldReduceMotion = useReducedMotion();
   const canvasRef = useRef(null);
   useEffect(() => {
     renderChipThumb(canvasRef.current, target.band_1, COLOR_PALETTES[colormap]);
   }, [target, colormap]);
+  const footprintW = Math.round(target.chip_cols * pixelSpacingM);
+  const footprintH = Math.round(target.chip_rows * pixelSpacingM);
 
   return (
     <motion.div
@@ -896,6 +903,17 @@ function TargetInspector({ target, verdict, colormap, onTriage, onClose }) {
             </div>
           )}
 
+          {verdict?.conformal && (
+            <div className="mb-3 px-3 py-1.5 rounded-md bg-paper-3 border border-rule text-xs flex items-center justify-between gap-2">
+              <span className="text-muted">Conformal set:</span>
+              <span className={`font-mono font-semibold ${verdict.conformal.is_ambiguous ? 'text-accent' : 'text-ink'}`}>
+                {verdict.conformal.prediction_set?.length === 1
+                  ? `{${verdict.conformal.prediction_set[0]}}`
+                  : '{Ship, Iceberg} — Escalate'}
+              </span>
+            </div>
+          )}
+
           {verdict?.models && (
             <div className="mb-3 grid grid-cols-2 gap-2 text-xs bg-paper-3 border border-rule p-2.5 rounded-md">
               {Object.entries(verdict.models).map(([name, vote]) => (
@@ -907,10 +925,17 @@ function TargetInspector({ target, verdict, colormap, onTriage, onClose }) {
             </div>
           )}
 
-          <div className="grid grid-cols-3 gap-3 mb-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
             {[
               { label: 'CFAR SNR', value: `${target.cfar_snr_db.toFixed(1)} dB` },
-              { label: 'Chip size', value: `${target.chip_rows}x${target.chip_cols} px` },
+              {
+                label: 'Target size',
+                value:
+                  target.estimated_length_m != null
+                    ? `${target.estimated_length_m.toFixed(0)} m (${target.estimated_area_m2 != null ? `${Math.round(target.estimated_area_m2).toLocaleString()} m²` : 'cluster'})`
+                    : `${target.chip_rows}x${target.chip_cols} px`,
+              },
+              { label: 'Chip footprint', value: `${footprintH}x${footprintW} m (${pixelSpacingM.toFixed(1)} m/px)` },
               { label: 'Incidence angle', value: `${target.inc_angle.toFixed(1)}°` },
             ].map(({ label, value }) => (
               <div key={label} className="bg-paper-3 border border-rule rounded-md p-2.5">

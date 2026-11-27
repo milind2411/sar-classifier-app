@@ -288,7 +288,7 @@ export default function ExecutiveReportModal({
               {result?.models && (
                 <div className="text-xs font-mono border-t border-rule pt-2 print:border-black">
                   <span className="text-muted block mb-1 print:text-black">
-                    Ensemble votes (v2):
+                    Ensemble votes ({result?.model_version || 'v3'}):
                   </span>
                   <div className="grid grid-cols-2 gap-2 text-ink-2 print:text-black">
                     {Object.entries(result.models).map(([name, m]) => {

@@ -1,7 +1,22 @@
 import { createContext, useContext, useState, useCallback, useEffect } from 'react';
 import { useReducedMotion } from 'framer-motion';
-import { predict, angleSweep, gradcam, compare, checkHealth, fetchModels, loadSampleChip } from '../api';
-import { DEFAULT_MODEL, DEFAULT_V3_MEMBERS, DEFAULT_V3_WEIGHTS } from '../data/models';
+import {
+  predict,
+  angleSweep,
+  gradcam,
+  explainV3,
+  compare,
+  checkHealth,
+  fetchModels,
+  loadSampleChip,
+  submitPredictionReview,
+} from '../api';
+import {
+  DEFAULT_MODEL,
+  DEFAULT_V3_LITE_WEIGHTS,
+  DEFAULT_V3_MEMBERS,
+  DEFAULT_V3_WEIGHTS,
+} from '../data/models';
 import { SAMPLE_DATASETS } from '../data/sampleDatasets';
 
 export { SAMPLE_DATASETS };
@@ -41,10 +56,10 @@ export function ChipProvider({ children }) {
   // ── State ──
   const [chip, setChip] = useState(null); // { band_1, band_2, inc_angle, label?, name }
   const [result, setResult] = useState(null); // PredictionOutput
-  const [selectedModel, setSelectedModel] = useState(DEFAULT_MODEL); // 'v1' | 'v2' | 'v3'
+  const [selectedModel, setSelectedModel] = useState(DEFAULT_MODEL); // 'v1' | 'v2' | 'v3' | 'v3-lite'
   const [modelsInfo, setModelsInfo] = useState({
     default_model: DEFAULT_MODEL,
-    available_models: ['v1', 'v2', 'v3'],
+    available_models: ['v1', 'v2', 'v3', 'v3-lite'],
     v3: {
       loaded: false,
       uses_inc_angle: false,
@@ -54,16 +69,28 @@ export function ChipProvider({ children }) {
       weights: DEFAULT_V3_WEIGHTS,
       nested_cv_metrics: null,
     },
+    v3_lite: {
+      loaded: false,
+      uses_inc_angle: false,
+      review_threshold: 0.87,
+      stack_mode: 'logit_stack_l2',
+      members: Object.keys(DEFAULT_V3_LITE_WEIGHTS),
+      weights: DEFAULT_V3_LITE_WEIGHTS,
+      nested_cv_metrics: null,
+    },
   });
   const [modelMode, setModelMode] = useState('resnet'); // 'resnet' | 'xgboost' | 'compare'
   const [compareResult, setCompareResult] = useState(null); // ModelComparisonOutput
   const [sweepData, setSweepData] = useState([]); // AngleSweepPoint[]
   const [gradcamData, setGradcamData] = useState(null); // { heatmap, layer_used }
+  const [explainV3Data, setExplainV3Data] = useState(null); // ExplainV3Output
 
   const [loading, setLoading] = useState(false);
   const [gradcamLoading, setGradcamLoading] = useState(false);
+  const [explainV3Loading, setExplainV3Loading] = useState(false);
   const [sweepLoading, setSweepLoading] = useState(false);
   const [fullPipelineLoading, setFullPipelineLoading] = useState(false);
+  const [reviewSaving, setReviewSaving] = useState(false);
   const [error, setError] = useState(null);
   const [backendOnline, setBackendOnline] = useState(null);
 
@@ -84,8 +111,14 @@ export function ChipProvider({ children }) {
           ...prev,
           ...data,
           v3: { ...prev.v3, ...(data.v3 || {}) },
+          v3_lite: { ...prev.v3_lite, ...(data.v3_lite || {}) },
         }));
-        if (data.default_model === 'v1' || data.default_model === 'v2' || data.default_model === 'v3') {
+        if (
+          data.default_model === 'v1' ||
+          data.default_model === 'v2' ||
+          data.default_model === 'v3' ||
+          data.default_model === 'v3-lite'
+        ) {
           setSelectedModel(data.default_model);
         }
       })
@@ -109,6 +142,7 @@ export function ChipProvider({ children }) {
     setCompareResult(null);
     setSweepData([]);
     setGradcamData(null);
+    setExplainV3Data(null);
     setError(null);
   }, []);
 
@@ -217,6 +251,53 @@ export function ChipProvider({ children }) {
       setGradcamLoading(false);
     }
   }, [chip]);
+
+  // ── Native v3 Explainability (TreeSHAP + ONNX Eigen-CAM) ──
+  const handleExplainV3 = useCallback(async () => {
+    if (!chip) return;
+    setExplainV3Loading(true);
+    setError(null);
+    try {
+      const targetModel = selectedModel === 'v3-lite' ? 'v3-lite' : 'v3';
+      const res = await explainV3(chip.band_1, chip.band_2, targetModel);
+      setExplainV3Data(res);
+    } catch (err) {
+      setError(`Native v3 Explainability: ${err.message}`);
+    } finally {
+      setExplainV3Loading(false);
+    }
+  }, [chip, selectedModel]);
+
+  // ── Analyst HITL Review (Confirm / Override) ──
+  const handleReviewPrediction = useCallback(
+    async (predictionId, analystLabel, analystNotes = null) => {
+      setReviewSaving(true);
+      setError(null);
+      try {
+        let updated = null;
+        if (predictionId != null) {
+          updated = await submitPredictionReview(predictionId, analystLabel, analystNotes);
+        }
+        setResult((prev) =>
+          prev
+            ? {
+                ...prev,
+                analyst_label: updated?.analyst_label || analystLabel,
+                analyst_notes: updated?.analyst_notes ?? analystNotes ?? null,
+                reviewed_at: updated?.reviewed_at || new Date().toISOString(),
+              }
+            : prev,
+        );
+        return updated;
+      } catch (err) {
+        setError(`Review submission failed: ${err.message}`);
+        return null;
+      } finally {
+        setReviewSaving(false);
+      }
+    },
+    [],
+  );
 
   // ── Angle sweep ──
   const handleAngleSweep = useCallback(async () => {
@@ -360,7 +441,7 @@ Sentinel-1 Synthetic Aperture Radar Automated Target Recognition
 Report Generated : ${timestamp}
 Target Asset ID  : ${chip.name || 'Custom Chip'}
 Sensor Platform  : Sentinel-1 C-Band SAR (Dual Polarization: HH + HV)
-Processing Model : ${(() => { const mv = result?.model_version || selectedModel; if (mv === 'v3') return 'Angle-Free Hybrid Ensemble (v3: 6 Models + Logistic Stacking)'; if (mv === 'v2') return 'Image-Only Ensemble Model (v2: EfficientNetV2-S + Small CNN)'; return 'Dual-Branch ResNet50 Fusion Model (v1)'; })()}
+Processing Model : ${(() => { const mv = result?.model_version || selectedModel; if (mv === 'v3') return 'Angle-Free Hybrid Ensemble (v3: 6 Models + Logistic Stacking)'; if (mv === 'v3-lite') return 'Angle-Free Native Stack (v3-lite: 4 Models + Logistic Stacking)'; if (mv === 'v2') return 'Image-Only Ensemble Model (v2: EfficientNetV2-S + Small CNN)'; return 'Dual-Branch ResNet50 Fusion Model (v1)'; })()}
 Serving Pipeline : High-Speed Automated CPU Execution
 --------------------------------------------------------------------------------
 1. TARGET CLASSIFICATION SUMMARY
@@ -438,17 +519,23 @@ END OF REPORT — SAR-VISION ATR ANALYSIS
     setSweepData,
     gradcamData,
     setGradcamData,
+    explainV3Data,
+    setExplainV3Data,
     loading,
     setLoading,
     gradcamLoading,
+    explainV3Loading,
     sweepLoading,
     fullPipelineLoading,
+    reviewSaving,
     error,
     setError,
     backendOnline,
     handleClassify,
     handleRunComparison,
     handleGradcam,
+    handleExplainV3,
+    handleReviewPrediction,
     handleAngleSweep,
     handleExecuteFullPipeline,
     handleExportReport,

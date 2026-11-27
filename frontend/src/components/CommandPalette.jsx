@@ -206,6 +206,20 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
         },
       },
       {
+        id: 'action-select-v3-lite',
+        category: 'Model selection',
+        title: 'Select Model: v3-lite (Fast 4-Model)',
+        description: selectedModel === 'v3-lite'
+          ? 'Active: native 4-model angle-free stack without legacy v2 branches'
+          : 'Switch active classification model to v3-lite fast 4-model stack',
+        shortcut: 'M L',
+        keywords: 'model v3-lite lite fast native 4 model convnext densenet small cnn xgboost stack switch',
+        action: () => {
+          setSelectedModel('v3-lite');
+          onClose();
+        },
+      },
+      {
         id: 'action-compare',
         category: 'Actions',
         title: 'Benchmark Models (Compare) [ResNet50 (v1)]',

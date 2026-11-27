@@ -2,7 +2,7 @@ import { useState, useCallback, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { useChip } from '../context/ChipContext';
-import { predictBatch, loadSampleChip } from '../api';
+import { predictBatch, loadSampleChip, submitPredictionReview, downloadAuditCsv } from '../api';
 import { bandsToFalseColor } from '../colormap';
 import useDocumentTitle from '../hooks/useDocumentTitle';
 import { MODEL_OPTIONS, getModelMeta, getReviewThreshold, isEnsembleVersion } from '../data/models';
@@ -62,8 +62,34 @@ export default function BatchPage({ onInspectChip }) {
   const [chips, setChips] = useState([]);
   const [results, setResults] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [reviewSavingIdx, setReviewSavingIdx] = useState(null);
   const [error, setError] = useState(null);
   const fileInputRef = useRef(null);
+
+  const handleBatchReview = useCallback(async (idx, res, analystLabel) => {
+    setReviewSavingIdx(idx);
+    try {
+      let updated = null;
+      if (res?.prediction_id != null) {
+        updated = await submitPredictionReview(res.prediction_id, analystLabel);
+      }
+      setResults((prev) =>
+        prev.map((item, i) =>
+          i === idx
+            ? {
+              ...item,
+              analyst_label: updated?.analyst_label || analystLabel,
+              reviewed_at: updated?.reviewed_at || new Date().toISOString(),
+            }
+            : item,
+        ),
+      );
+    } catch (err) {
+      setError(`Review update failed: ${err.message}`);
+    } finally {
+      setReviewSavingIdx(null);
+    }
+  }, []);
 
   const handleLoadSampleBatch = useCallback(async () => {
     setLoading(true);
@@ -224,10 +250,14 @@ export default function BatchPage({ onInspectChip }) {
     total: results.length,
     ships: results.filter((r) => r.predicted_class === 'ship').length,
     icebergs: results.filter((r) => r.predicted_class === 'iceberg').length,
-    flaggedForReview: results.filter((r) => r.needs_review).length,
+    flaggedForReview: results.filter((r) => r.needs_review || r.conformal?.is_ambiguous).length,
     reviewThreshold:
       results.find((r) => r.review_threshold != null)?.review_threshold ??
-      (selectedModel === 'v3' ? modelsInfo?.v3?.review_threshold : null) ??
+      (selectedModel === 'v3'
+        ? modelsInfo?.v3?.review_threshold
+        : selectedModel === 'v3-lite'
+          ? modelsInfo?.v3_lite?.review_threshold
+          : null) ??
       getReviewThreshold(null, selectedModel),
     avgConfidence:
       results.length > 0
@@ -328,9 +358,18 @@ export default function BatchPage({ onInspectChip }) {
               <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4 text-ok" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" />
               </svg>
-              <span>Export CSV</span>
+              <span>Export Batch CSV</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => downloadAuditCsv(false).catch((err) => setError(err.message))}
+            className="btn-quiet text-xs whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-cool active:translate-y-px"
+            title="Download full SQLite prediction audit log and HITL overrides as CSV"
+          >
+            <span>Export Audit CSV</span>
+          </button>
         </div>
       </motion.div>
 
@@ -341,7 +380,9 @@ export default function BatchPage({ onInspectChip }) {
             <strong>Angle-free {getModelMeta(selectedModel).title}:</strong>{' '}
             {selectedModel === 'v3'
               ? 'Immune to orbit leakage; executes the 6-model hybrid ensemble in parallel (~0.75 s per chip on CPU).'
-              : 'Immune to orbit leakage; runs 8-view TTA on EfficientNetV2-S and Small CNN (~0.25 s per chip).'}
+              : selectedModel === 'v3-lite'
+                ? 'Immune to orbit leakage; skips 7x7 Lee & v2 branches with 4 native models (91.83% nested-CV accuracy).'
+                : 'Immune to orbit leakage; runs 8-view TTA on EfficientNetV2-S and Small CNN (~0.25 s per chip).'}
           </span>
         </motion.div>
       )}
@@ -499,17 +540,52 @@ export default function BatchPage({ onInspectChip }) {
                         </span>
                       </td>
 
-                      <td className="py-3 px-4">
-                        {res.needs_review ? (
-                          <span className="badge border-accent/40 bg-accent-soft text-accent">
-                            Needs Analyst Review
-                          </span>
-                        ) : isEnsembleVersion(res.model_version) ? (
-                          <span className="badge badge-ok">
-                            Auto-Accepted
-                          </span>
-                        ) : (
-                          <span className="text-muted text-xs">-</span>
+                      <td className="py-3 px-4 space-y-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {res.needs_review || res.conformal?.is_ambiguous ? (
+                            <span className="badge border-accent/40 bg-accent-soft text-accent">
+                              Needs Analyst Review
+                            </span>
+                          ) : isEnsembleVersion(res.model_version) ? (
+                            <span className="badge badge-ok">
+                              Auto-Accepted
+                            </span>
+                          ) : (
+                            <span className="text-muted text-xs">-</span>
+                          )}
+                          {res.conformal && (
+                            <span className="text-[11px] font-mono text-muted">
+                              {res.conformal.prediction_set?.length === 1
+                                ? `{${res.conformal.prediction_set[0]}}`
+                                : '{Ship, Iceberg}'}
+                            </span>
+                          )}
+                        </div>
+
+                        {(res.needs_review || res.conformal?.is_ambiguous || res.analyst_label) && (
+                          <div className="flex items-center gap-1 flex-wrap">
+                            {['Ship', 'Iceberg'].map((opt) => (
+                              <button
+                                key={opt}
+                                type="button"
+                                disabled={reviewSavingIdx === idx}
+                                onClick={() => handleBatchReview(idx, res, opt)}
+                                className={`px-1.5 py-0.5 rounded text-[11px] border cursor-pointer transition-colors ${res.analyst_label === opt
+                                  ? opt === 'Ship'
+                                    ? 'bg-cool-soft border-cool text-cool font-semibold'
+                                    : 'bg-accent-soft border-accent text-accent font-semibold'
+                                  : 'bg-paper-2 border-rule text-muted hover:text-ink'
+                                  }`}
+                              >
+                                {opt}
+                              </button>
+                            ))}
+                            {res.analyst_label && (
+                              <span className="text-[10px] text-ok font-medium ml-0.5">
+                                Verified
+                              </span>
+                            )}
+                          </div>
                         )}
                       </td>
 

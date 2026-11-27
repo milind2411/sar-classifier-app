@@ -27,6 +27,7 @@ import onnxruntime as ort
 import xgboost as xgb
 
 import inference_v2
+from conformal import compute_conformal_prediction_set
 from inference_v2 import CLIP, SARClassifierV2, _logit, _sigmoid
 from ort_utils import create_ort_session
 from preprocessing.feature_extraction import extract_features_dict
@@ -37,6 +38,8 @@ from xgb_inference import XGBoostBaselineClassifier
 MODELS_DIR = Path(__file__).parent / "models"
 V3_CONFIG_FILENAME = "v3_config.json"
 DEFAULT_V2_TEMPERATURES = {"effv2s": 0.8143, "small_cnn": 0.8317}
+LITE_ARTIFACT_KEYS = ("small_cnn_raw", "convnext_tiny", "densenet121_crop45", "xgb_angle_free")
+V2_ARTIFACT_KEYS = ("v2_effv2s_lee", "v2_small_cnn_lee")
 
 _EXECUTOR_LOCK = threading.Lock()
 _EXECUTOR: Optional[ThreadPoolExecutor] = None
@@ -103,6 +106,17 @@ class SARClassifierV3:
         return MODELS_DIR / V3_CONFIG_FILENAME
 
     @classmethod
+    def _is_loaded_for(cls, lite: bool) -> bool:
+        sessions = cls._sessions
+        if sessions is None or cls._config is None:
+            return False
+        if not all(k in sessions for k in ("small_cnn_raw", "convnext_tiny", "densenet121_crop45")):
+            return False
+        if lite:
+            return True
+        return "v2_effv2s_lee" in sessions and "v2_small_cnn_lee" in sessions
+
+    @classmethod
     def is_available(cls) -> bool:
         """Return True only when v3_config.json and every configured Level-1 artifact exist."""
         cfg_path = cls._config_path()
@@ -121,129 +135,167 @@ class SARClassifierV3:
             return False
 
     @classmethod
-    def get_metadata(cls) -> dict:
-        """Read v3 configuration metadata from v3_config.json with safe defaults when absent."""
-        loaded = cls._sessions is not None
+    def is_available_lite(cls) -> bool:
+        """Return True when v3_config.json defines v3_lite and all 4 native artifacts exist."""
         cfg_path = cls._config_path()
         if not cfg_path.exists():
-            return {
-                "loaded": loaded,
-                "uses_inc_angle": False,
-                "review_threshold": None,
-                "stack_mode": None,
-                "members": [],
-                "weights": {},
-                "nested_cv_metrics": None,
-            }
+            return False
         try:
             config = json.loads(cfg_path.read_text(encoding="utf-8"))
-            meta = config.get("meta_learner", {})
-            members = list(meta.get("feature_order", []))
-            raw_weights = list(meta.get("weights", []))
-            weights = {
-                name: float(w)
-                for name, w in zip(members, raw_weights)
-            }
-            return {
-                "loaded": loaded,
-                "uses_inc_angle": bool(config.get("uses_inc_angle", False)),
-                "review_threshold": float(config["review_threshold"]) if "review_threshold" in config else None,
-                "stack_mode": config.get("stack_mode"),
-                "members": members,
-                "weights": weights,
-                "nested_cv_metrics": config.get("nested_cv_metrics"),
-            }
+            if not isinstance(config.get("v3_lite"), dict):
+                return False
+            artifacts = config["artifacts"]
+            for key in LITE_ARTIFACT_KEYS:
+                value = artifacts[key]
+                filenames = value if isinstance(value, list) else [value]
+                for fn in filenames:
+                    if not (MODELS_DIR / fn).exists():
+                        return False
+            return True
         except Exception:
-            return {
-                "loaded": loaded,
-                "uses_inc_angle": False,
-                "review_threshold": None,
-                "stack_mode": None,
-                "members": [],
-                "weights": {},
-                "nested_cv_metrics": None,
-            }
+            return False
 
     @classmethod
-    def load(cls) -> None:
-        """Thread-safe lazy initialization with double-checked locking."""
-        if cls._sessions is None:
-            with cls._lock:
-                if cls._sessions is None:
-                    cfg_path = cls._config_path()
-                    if not cfg_path.exists():
-                        raise FileNotFoundError(
-                            f"{cfg_path} not found. Place trained v3 artifacts in backend/models/."
+    def _extract_meta_block(cls, section: dict, loaded: bool) -> dict:
+        meta = section.get("meta_learner", {})
+        members = list(meta.get("feature_order", []))
+        raw_weights = list(meta.get("weights", []))
+        weights = {name: float(w) for name, w in zip(members, raw_weights)}
+        return {
+            "loaded": loaded,
+            "uses_inc_angle": bool(section.get("uses_inc_angle", False)),
+            "review_threshold": float(section["review_threshold"]) if "review_threshold" in section else None,
+            "stack_mode": section.get("stack_mode"),
+            "members": members,
+            "weights": weights,
+            "nested_cv_metrics": section.get("nested_cv_metrics"),
+            "conformal": section.get("conformal"),
+        }
+
+    @classmethod
+    def get_metadata(cls) -> dict:
+        """Read v3 configuration metadata from v3_config.json with safe defaults when absent."""
+        loaded = cls._is_loaded_for(lite=False)
+        cfg_path = cls._config_path()
+        if not cfg_path.exists():
+            return cls._extract_meta_block({}, loaded=loaded)
+        try:
+            config = json.loads(cfg_path.read_text(encoding="utf-8"))
+            return cls._extract_meta_block(config, loaded=loaded)
+        except Exception:
+            return cls._extract_meta_block({}, loaded=loaded)
+
+    @classmethod
+    def get_lite_metadata(cls) -> Optional[dict]:
+        """Read v3_lite configuration metadata from v3_config.json when present."""
+        loaded = cls._is_loaded_for(lite=True)
+        cfg_path = cls._config_path()
+        if not cfg_path.exists():
+            return None
+        try:
+            config = json.loads(cfg_path.read_text(encoding="utf-8"))
+            lite_cfg = config.get("v3_lite")
+            if not isinstance(lite_cfg, dict):
+                return None
+            return cls._extract_meta_block(lite_cfg, loaded=loaded)
+        except Exception:
+            return None
+
+    @classmethod
+    def load(cls, lite: bool = False) -> None:
+        """Thread-safe lazy initialization with double-checked locking (lite=True skips v2 ONNX sessions)."""
+        if cls._is_loaded_for(lite=lite):
+            return
+
+        with cls._lock:
+            if cls._is_loaded_for(lite=lite):
+                return
+
+            cfg_path = cls._config_path()
+            if not cfg_path.exists():
+                raise FileNotFoundError(
+                    f"{cfg_path} not found. Place trained v3 artifacts in backend/models/."
+                )
+            config = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if config.get("meta_learner", {}).get("use_regime_features"):
+                raise ValueError("Regime features are not supported by v3 inference.")
+
+            artifacts = config["artifacts"]
+            required_keys = LITE_ARTIFACT_KEYS if lite else tuple(artifacts.keys())
+            for key in required_keys:
+                if key not in artifacts:
+                    raise FileNotFoundError(f"Missing artifact key '{key}' in {cfg_path.name}")
+                value = artifacts[key]
+                filenames = value if isinstance(value, list) else [value]
+                for fn in filenames:
+                    if not (MODELS_DIR / fn).exists():
+                        raise FileNotFoundError(f"v3 artifact not found at {MODELS_DIR / fn}")
+
+            sessions: Dict[str, List[ort.InferenceSession]] = dict(cls._sessions or {})
+            v2_temps = dict(cls._v2_temps or DEFAULT_V2_TEMPERATURES)
+
+            if not lite and (
+                "v2_effv2s_lee" not in sessions or "v2_small_cnn_lee" not in sessions
+            ):
+                # Reuse v2 sessions when serving from the shared backend/models directory to avoid
+                # duplicating ~83 MB of v2 ONNX weights in memory.
+                shared_models_dir = (
+                    MODELS_DIR.resolve() == inference_v2.MODELS_DIR.resolve()
+                    and inference_v2.CONFIG_PATH.parent.resolve() == MODELS_DIR.resolve()
+                )
+                loaded_v2_from_shared = False
+                if shared_models_dir and (MODELS_DIR / "v2_config.json").exists():
+                    SARClassifierV2.load()
+                    v2_cfg_models = SARClassifierV2._config.get("models", {})
+                    if (
+                        artifacts["v2_effv2s_lee"] == [v2_cfg_models.get("effv2s")]
+                        and artifacts["v2_small_cnn_lee"] == [v2_cfg_models.get("small_cnn")]
+                    ):
+                        v2_temps.update(SARClassifierV2._config.get("temperatures", {}))
+                        sessions["v2_effv2s_lee"] = [SARClassifierV2._sessions["effv2s"]]
+                        sessions["v2_small_cnn_lee"] = [SARClassifierV2._sessions["small_cnn"]]
+                        loaded_v2_from_shared = True
+                if not loaded_v2_from_shared:
+                    v2_cfg_path = MODELS_DIR / "v2_config.json"
+                    if v2_cfg_path.exists():
+                        v2_temps.update(
+                            json.loads(v2_cfg_path.read_text(encoding="utf-8")).get("temperatures", {})
                         )
-                    config = json.loads(cfg_path.read_text(encoding="utf-8"))
-                    if config.get("meta_learner", {}).get("use_regime_features"):
-                        raise ValueError("Regime features are not supported by v3 inference.")
-
-                    artifacts = config["artifacts"]
-                    for value in artifacts.values():
-                        filenames = value if isinstance(value, list) else [value]
-                        for fn in filenames:
-                            if not (MODELS_DIR / fn).exists():
-                                raise FileNotFoundError(f"v3 artifact not found at {MODELS_DIR / fn}")
-
-                    sessions: Dict[str, List[ort.InferenceSession]] = {}
-                    # Reuse v2 sessions when serving from the shared backend/models directory to avoid
-                    # duplicating ~83 MB of v2 ONNX weights in memory.
-                    shared_models_dir = (
-                        MODELS_DIR.resolve() == inference_v2.MODELS_DIR.resolve()
-                        and inference_v2.CONFIG_PATH.parent.resolve() == MODELS_DIR.resolve()
-                    )
-                    v2_temps = dict(DEFAULT_V2_TEMPERATURES)
-                    loaded_v2_from_shared = False
-                    if shared_models_dir and (MODELS_DIR / "v2_config.json").exists():
-                        SARClassifierV2.load()
-                        v2_cfg_models = SARClassifierV2._config.get("models", {})
-                        if (
-                            artifacts["v2_effv2s_lee"] == [v2_cfg_models.get("effv2s")]
-                            and artifacts["v2_small_cnn_lee"] == [v2_cfg_models.get("small_cnn")]
-                        ):
-                            v2_temps.update(SARClassifierV2._config.get("temperatures", {}))
-                            sessions["v2_effv2s_lee"] = [SARClassifierV2._sessions["effv2s"]]
-                            sessions["v2_small_cnn_lee"] = [SARClassifierV2._sessions["small_cnn"]]
-                            loaded_v2_from_shared = True
-                    if not loaded_v2_from_shared:
-                        v2_cfg_path = MODELS_DIR / "v2_config.json"
-                        if v2_cfg_path.exists():
-                            v2_temps.update(
-                                json.loads(v2_cfg_path.read_text(encoding="utf-8")).get("temperatures", {})
-                            )
-                        for v2_key in ("v2_effv2s_lee", "v2_small_cnn_lee"):
-                            v2_files = artifacts[v2_key]
-                            sessions[v2_key] = [
-                                create_ort_session(MODELS_DIR / fn, session_factory=ort.InferenceSession)
-                                for fn in (v2_files if isinstance(v2_files, list) else [v2_files])
-                            ]
-
-                    for key in ("small_cnn_raw", "convnext_tiny", "densenet121_crop45"):
-                        files = artifacts[key]
-                        sessions[key] = [
+                    for v2_key in V2_ARTIFACT_KEYS:
+                        v2_files = artifacts[v2_key]
+                        sessions[v2_key] = [
                             create_ort_session(MODELS_DIR / fn, session_factory=ort.InferenceSession)
-                            for fn in (files if isinstance(files, list) else [files])
+                            for fn in (v2_files if isinstance(v2_files, list) else [v2_files])
                         ]
 
-                    xgb_file = artifacts["xgb_angle_free"]
-                    use_shared_xgb = (
-                        MODELS_DIR.resolve() == xgb_inference.MODEL_PATH.parent.resolve()
-                        and xgb_file == xgb_inference.MODEL_PATH.name
-                    )
-                    local_booster = None
-                    if use_shared_xgb:
-                        XGBoostBaselineClassifier.get_booster()
-                    else:
-                        local_booster = xgb.Booster()
-                        local_booster.load_model(str(MODELS_DIR / xgb_file))
+            for key in ("small_cnn_raw", "convnext_tiny", "densenet121_crop45"):
+                if key not in sessions:
+                    files = artifacts[key]
+                    sessions[key] = [
+                        create_ort_session(MODELS_DIR / fn, session_factory=ort.InferenceSession)
+                        for fn in (files if isinstance(files, list) else [files])
+                    ]
 
-                    # Publish metadata/boosters before _sessions so lock-free fast-path readers see consistent state
-                    cls._config = config
-                    cls._v2_temps = v2_temps
-                    cls._use_shared_xgb_service = use_shared_xgb
-                    cls._xgb_booster = local_booster
-                    cls._sessions = sessions
+            xgb_file = artifacts["xgb_angle_free"]
+            use_shared_xgb = (
+                MODELS_DIR.resolve() == xgb_inference.MODEL_PATH.parent.resolve()
+                and xgb_file == xgb_inference.MODEL_PATH.name
+            )
+            local_booster = cls._xgb_booster
+            if cls._sessions is None:
+                if use_shared_xgb:
+                    XGBoostBaselineClassifier.get_booster()
+                    local_booster = None
+                else:
+                    local_booster = xgb.Booster()
+                    local_booster.load_model(str(MODELS_DIR / xgb_file))
+
+            # Publish metadata/boosters before _sessions so lock-free fast-path readers see consistent state
+            cls._config = config
+            cls._v2_temps = v2_temps
+            cls._use_shared_xgb_service = use_shared_xgb
+            cls._xgb_booster = local_booster
+            cls._sessions = sessions
 
     @classmethod
     def _run_logit_onnx_group(
@@ -254,8 +306,10 @@ class SARClassifierV3:
         all_view_probs = []
         for sess in sessions:
             input_name = sess.get_inputs()[0].name
+            outputs_meta = sess.get_outputs() if hasattr(sess, "get_outputs") else None
+            output_names = [outputs_meta[0].name] if outputs_meta else None
             view_logits = np.asarray(
-                sess.run(None, {input_name: views_nhwc})[0], dtype=np.float64
+                sess.run(output_names, {input_name: views_nhwc})[0], dtype=np.float64
             ).reshape(-1)
             fold_logits.append(float(view_logits.mean()))
             all_view_probs.append(_sigmoid(view_logits))
@@ -284,18 +338,37 @@ class SARClassifierV3:
         return float(cls._xgb_booster.predict(dmat, output_margin=True)[0])
 
     @classmethod
-    def predict(
+    def predict_lite(
         cls,
         band_1: List[float],
         band_2: List[float],
         inc_angle: Optional[float] = None,
     ) -> dict:
-        """Classify a single chip with the 6-model v3 ensemble (`inc_angle` is ignored)."""
+        """Classify a single chip with the 4-model native v3-lite stack (`inc_angle` is ignored)."""
+        return cls.predict(band_1, band_2, inc_angle=inc_angle, variant="v3-lite")
+
+    @classmethod
+    def predict(
+        cls,
+        band_1: List[float],
+        band_2: List[float],
+        inc_angle: Optional[float] = None,
+        variant: str = "v3",
+    ) -> dict:
+        """Classify a single chip with v3 (6-model) or v3-lite (4-model native); `inc_angle` is ignored."""
         _ = inc_angle
-        cls.load()
+        is_lite = variant in ("v3-lite", "v3_lite", "lite")
+        cls.load(lite=is_lite)
         cfg = cls._config
         sessions = cls._sessions
         v2_temps = cls._v2_temps
+
+        if is_lite:
+            variant_cfg = cfg.get("v3_lite")
+            if not isinstance(variant_cfg, dict):
+                raise FileNotFoundError("v3_lite configuration block missing from v3_config.json.")
+        else:
+            variant_cfg = cfg
 
         parallel_enabled = os.getenv("V3_PARALLEL_EXEC", "1").strip().lower() not in (
             "0",
@@ -307,7 +380,7 @@ class SARClassifierV3:
         with _get_inference_semaphore():
             raw_views = tta_views(build_raw_mean_composite(band_1, band_2))
             hybrid_views = tta_views(build_hybrid_power_composite(band_1, band_2))
-            lee7_views = process_chip_v2(band_1, band_2)
+            lee7_views = None if is_lite else process_chip_v2(band_1, band_2)
 
             if parallel_enabled:
                 executor = _get_parallel_executor()
@@ -324,19 +397,20 @@ class SARClassifierV3:
                     "xgb_angle_free": executor.submit(
                         lambda: (cls._predict_xgb_margin(band_1, band_2), 0.0)
                     ),
-                    "v2_effv2s_lee": executor.submit(
+                }
+                if not is_lite:
+                    futures["v2_effv2s_lee"] = executor.submit(
                         cls._run_v2_prob_onnx,
                         sessions["v2_effv2s_lee"][0],
                         lee7_views,
                         v2_temps.get("effv2s", 0.8143),
-                    ),
-                    "v2_small_cnn_lee": executor.submit(
+                    )
+                    futures["v2_small_cnn_lee"] = executor.submit(
                         cls._run_v2_prob_onnx,
                         sessions["v2_small_cnn_lee"][0],
                         lee7_views,
                         v2_temps.get("small_cnn", 0.8317),
-                    ),
-                }
+                    )
                 level1_raw: Dict[str, tuple[float, float]] = {
                     name: fut.result() for name, fut in futures.items()
                 }
@@ -346,16 +420,17 @@ class SARClassifierV3:
                     "convnext_tiny": cls._run_logit_onnx_group(sessions["convnext_tiny"], raw_views),
                     "densenet121_crop45": cls._run_logit_onnx_group(sessions["densenet121_crop45"], hybrid_views),
                     "xgb_angle_free": (cls._predict_xgb_margin(band_1, band_2), 0.0),
-                    "v2_effv2s_lee": cls._run_v2_prob_onnx(
-                        sessions["v2_effv2s_lee"][0], lee7_views, v2_temps.get("effv2s", 0.8143)
-                    ),
-                    "v2_small_cnn_lee": cls._run_v2_prob_onnx(
-                        sessions["v2_small_cnn_lee"][0], lee7_views, v2_temps.get("small_cnn", 0.8317)
-                    ),
                 }
+                if not is_lite:
+                    level1_raw["v2_effv2s_lee"] = cls._run_v2_prob_onnx(
+                        sessions["v2_effv2s_lee"][0], lee7_views, v2_temps.get("effv2s", 0.8143)
+                    )
+                    level1_raw["v2_small_cnn_lee"] = cls._run_v2_prob_onnx(
+                        sessions["v2_small_cnn_lee"][0], lee7_views, v2_temps.get("small_cnn", 0.8317)
+                    )
 
-        meta = cfg["meta_learner"]
-        temperatures = cfg["temperatures"]
+        meta = variant_cfg["meta_learner"]
+        temperatures = variant_cfg["temperatures"]
         feature_order = meta["feature_order"]
         weights = meta["weights"]
 
@@ -376,8 +451,9 @@ class SARClassifierV3:
         prob = float(np.clip(_sigmoid(z_stack), CLIP, 1.0 - CLIP))
         predicted_class = "iceberg" if prob >= 0.5 else "ship"
         confidence = max(prob, 1.0 - prob)
-        review_threshold = float(cfg["review_threshold"])
-        return {
+        review_threshold = float(variant_cfg["review_threshold"])
+
+        result: dict = {
             "probability_iceberg": prob,
             "predicted_class": predicted_class,
             "confidence": confidence,
@@ -385,3 +461,17 @@ class SARClassifierV3:
             "review_threshold": review_threshold,
             "models": per_model,
         }
+        conformal_cfg = variant_cfg.get("conformal")
+        if (
+            isinstance(conformal_cfg, dict)
+            and "q_iceberg" in conformal_cfg
+            and "q_ship" in conformal_cfg
+        ):
+            result["conformal"] = compute_conformal_prediction_set(
+                prob_iceberg=prob,
+                q_iceberg=float(conformal_cfg["q_iceberg"]),
+                q_ship=float(conformal_cfg["q_ship"]),
+                alpha_iceberg=float(conformal_cfg.get("alpha_iceberg", 0.02)),
+                alpha_ship=float(conformal_cfg.get("alpha_ship", 0.05)),
+            )
+        return result

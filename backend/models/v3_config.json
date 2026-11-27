@@ -71,5 +71,85 @@
     "v2_small_cnn_lee": [
       "sar_small_cnn_v2.onnx"
     ]
+  },
+  "conformal": {
+    "method": "mondrian_split_conformal",
+    "alpha_iceberg": 0.02,
+    "alpha_ship": 0.05,
+    "q_iceberg": 0.892654,
+    "q_ship": 0.717108,
+    "n_iceberg": 753,
+    "n_ship": 851,
+    "empirical_coverage": {
+      "iceberg": 0.98141,
+      "ship": 0.95182,
+      "overall": 0.96571,
+      "singleton_rate": 0.85287,
+      "ambiguous_rate": 0.14713,
+      "avg_set_size": 1.1471
+    }
+  },
+  "v3_lite": {
+    "version": "v3-lite",
+    "uses_inc_angle": false,
+    "tta_views": 8,
+    "review_threshold": 0.87,
+    "stack_mode": "logit_stack_l2",
+    "nested_cv_metrics": {
+      "full_accuracy": 0.91833,
+      "full_logloss": 0.19976,
+      "full_auc": 0.97637,
+      "selective_accuracy": 0.97293,
+      "selective_coverage": 0.82918,
+      "fold_thresholds": [
+        0.85,
+        0.87,
+        0.88,
+        0.865,
+        0.87
+      ],
+      "ship_as_iceberg_fp": 64,
+      "iceberg_as_ship_fn": 67
+    },
+    "temperatures": {
+      "small_cnn_raw": 0.59359,
+      "convnext_tiny": 0.91617,
+      "densenet121_crop45": 0.79098,
+      "xgb_angle_free": 1.00281
+    },
+    "meta_learner": {
+      "type": "logistic_regression_l2",
+      "use_regime_features": false,
+      "feature_order": [
+        "small_cnn_raw",
+        "convnext_tiny",
+        "densenet121_crop45",
+        "xgb_angle_free"
+      ],
+      "weights": [
+        0.187063,
+        0.526307,
+        0.138097,
+        0.313442
+      ],
+      "intercept": 0.103272
+    },
+    "conformal": {
+      "method": "mondrian_split_conformal",
+      "alpha_iceberg": 0.02,
+      "alpha_ship": 0.05,
+      "q_iceberg": 0.893077,
+      "q_ship": 0.725122,
+      "n_iceberg": 753,
+      "n_ship": 851,
+      "empirical_coverage": {
+        "iceberg": 0.98141,
+        "ship": 0.95182,
+        "overall": 0.96571,
+        "singleton_rate": 0.86471,
+        "ambiguous_rate": 0.13529,
+        "avg_set_size": 1.1353
+      }
+    }
   }
 }

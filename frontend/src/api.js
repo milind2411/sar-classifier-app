@@ -79,7 +79,7 @@ async function request(endpoint, body, timeoutMs = REQUEST_TIMEOUT_MS) {
  * @param {number[]} band_1  Flattened 75×75 HH band (5625 floats)
  * @param {number[]} band_2  Flattened 75×75 HV band (5625 floats)
  * @param {number}   inc_angle  Incidence angle in degrees
- * @param {'v1'|'v2'|'v3'} [model='v3']  Model version ('v1', 'v2', or 'v3', default 'v3')
+ * @param {'v1'|'v2'|'v3'|'v3-lite'} [model='v3']  Model version
  * @returns {Promise<object>}
  */
 export function predict(band_1, band_2, inc_angle = null, model = 'v3') {
@@ -89,6 +89,73 @@ export function predict(band_1, band_2, inc_angle = null, model = 'v3') {
     body.inc_angle = Number(inc_angle);
   }
   return request(`/predict${query}`, body);
+}
+
+/**
+ * Compute TensorFlow-free v3 explainability (ConvNeXt ONNX Eigen-CAM + XGBoost TreeSHAP).
+ * @param {number[]} band_1
+ * @param {number[]} band_2
+ * @param {'v3'|'v3-lite'} [model='v3']
+ */
+export function explainV3(band_1, band_2, model = 'v3') {
+  const targetModel = model === 'v3-lite' ? 'v3-lite' : 'v3';
+  return request(`/predict/explain-v3?model=${encodeURIComponent(targetModel)}`, {
+    band_1,
+    band_2,
+  });
+}
+
+/**
+ * Record Human-in-the-Loop analyst confirmation/override for a prediction row.
+ * @param {number} predictionId
+ * @param {'Ship'|'Iceberg'} analystLabel
+ * @param {string|null} [analystNotes]
+ */
+export async function submitPredictionReview(predictionId, analystLabel, analystNotes = null) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${BASE}/history/${encodeURIComponent(predictionId)}/review`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        analyst_label: analystLabel,
+        analyst_notes: analystNotes || undefined,
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const detail = await res.json().catch(() => ({}));
+      const err = new Error(detail.detail || `Review update failed (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Download retraining-ready SQLite audit history + analyst overrides as CSV.
+ */
+export async function downloadAuditCsv(reviewedOnly = false) {
+  const qs = reviewedOnly ? '?format=csv&reviewed_only=true' : '?format=csv';
+  const res = await fetch(`${BASE}/history/export${qs}`);
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({}));
+    throw new Error(detail.detail || `Audit export failed (${res.status})`);
+  }
+  const csvText = await res.text();
+  const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `sar_audit_log_${Date.now()}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
 }
 
 /**
@@ -184,7 +251,7 @@ export async function getHistory(limit = 50) {
  */
 export function predictBatch(chips, model = 'v3') {
   const query = model ? `?model=${encodeURIComponent(model)}` : '';
-  const timeoutMs = model === 'v3' ? 180_000 : REQUEST_TIMEOUT_MS;
+  const timeoutMs = model === 'v3' || model === 'v3-lite' ? 180_000 : REQUEST_TIMEOUT_MS;
   const normalizedChips = chips.map((c) => {
     const entry = { band_1: c.band_1, band_2: c.band_2 };
     if (c.inc_angle != null && c.inc_angle !== '' && Number.isFinite(Number(c.inc_angle))) {
