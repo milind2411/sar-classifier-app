@@ -25,6 +25,7 @@ export default function AnalysisPage() {
     error,
     backendOnline,
     isColdStart,
+    coldStartRetrying,
     gradcamAvailable,
     gradcamUnavailableReason,
     compareResult,
@@ -203,8 +204,8 @@ export default function AnalysisPage() {
         </div>
       )}
 
-      {/* ── Cold Start Notice ── */}
-      {isColdStart && (
+      {/* ── Cold Start Notice (hidden automatically once engine is online & no cold-start retry is running) ── */}
+      {(coldStartRetrying || (isColdStart && backendOnline !== true)) && (
         <div
           role="status"
           className="px-4 py-3 rounded-pill bg-accent-soft border border-rule-2 text-ink-2 text-xs flex items-center justify-between gap-3"
