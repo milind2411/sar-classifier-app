@@ -1,5 +1,14 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
+    {
+      "source": "/health",
+      "destination": "https://sar-classifier-app.onrender.com/health"
+    },
+    {
+      "source": "/api/:path*",
+      "destination": "https://sar-classifier-app.onrender.com/api/:path*"
+    },
     {
       "source": "/(.*)",
       "destination": "/index.html"
