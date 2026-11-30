@@ -18,9 +18,11 @@ import numpy as np
 from scipy.ndimage import zoom
 import xgboost as xgb
 
+import inference as inference_v1
 from inference_v2 import _sigmoid
 import inference_v3
 from inference_v3 import SARClassifierV3, build_raw_mean_composite
+from ort_utils import get_model_swap_lock, is_low_memory_mode, release_memory
 from preprocessing.feature_extraction import extract_features_dict
 from preprocessing.preprocessing_v2 import CHIP_SIZE
 from xgb_inference import XGBoostBaselineClassifier
@@ -118,6 +120,12 @@ class ExplainV3Service:
     """Stateless orchestrator for TF-free v3 explainability (TreeSHAP + ConvNeXt Eigen-CAM)."""
 
     @classmethod
+    def unload_sessions(cls) -> None:
+        """Release cached ONNX sessions used by v3 explainability and trim freed heap memory."""
+        SARClassifierV3.unload_sessions()
+        release_memory()
+
+    @classmethod
     def compute_shap_xgb(cls, band_1: List[float], band_2: List[float], top_k: int = 8) -> Dict[str, Any]:
         """Compute exact TreeSHAP feature contributions for the angle-free XGBoost branch."""
         t0 = time.perf_counter()
@@ -175,30 +183,35 @@ class ExplainV3Service:
     def compute_eigencam_convnext(cls, band_1: List[float], band_2: List[float]) -> Dict[str, Any]:
         """Extract ConvNeXt pre-GAP spatial activations via ONNX and return 75x75 Eigen-CAM + PNG overlay."""
         t0 = time.perf_counter()
-        if SARClassifierV3._sessions is None:
-            SARClassifierV3.load(lite=True)
+        with get_model_swap_lock():
+            if is_low_memory_mode():
+                inference_v1.SARClassifier.unload_sessions()
+            if SARClassifierV3._sessions is None:
+                SARClassifierV3.load(lite=True)
 
-        convnext_sessions = (SARClassifierV3._sessions or {}).get("convnext_tiny") or []
-        if not convnext_sessions:
-            raise FileNotFoundError("ConvNeXt v3 session is not loaded")
-        sess = convnext_sessions[0]
+            convnext_sessions = (SARClassifierV3._sessions or {}).get("convnext_tiny") or []
+            if not convnext_sessions:
+                raise FileNotFoundError("ConvNeXt v3 session is not loaded")
+            sess = convnext_sessions[0]
 
-        input_name = sess.get_inputs()[0].name
-        outputs_meta = sess.get_outputs() if hasattr(sess, "get_outputs") else []
-        if len(outputs_meta) < 2:
-            raise RuntimeError(
-                "ConvNeXt ONNX model does not expose a spatial CAM output node; "
-                "run backend/scripts/add_convnext_cam_output.py."
-            )
+            input_name = sess.get_inputs()[0].name
+            outputs_meta = sess.get_outputs() if hasattr(sess, "get_outputs") else []
+            if len(outputs_meta) < 2:
+                raise RuntimeError(
+                    "ConvNeXt ONNX model does not expose a spatial CAM output node; "
+                    "run backend/scripts/add_convnext_cam_output.py."
+                )
 
-        output_names = [outputs_meta[0].name, outputs_meta[1].name]
-        layer_used = outputs_meta[1].name
-        single_view_nhwc = np.expand_dims(build_raw_mean_composite(band_1, band_2), axis=0)
+            output_names = [outputs_meta[0].name, outputs_meta[1].name]
+            layer_used = outputs_meta[1].name
+            single_view_nhwc = np.expand_dims(build_raw_mean_composite(band_1, band_2), axis=0)
 
-        with inference_v3._get_inference_semaphore():
-            raw_logit, spatial_tensor = sess.run(output_names, {input_name: single_view_nhwc})
+            with inference_v3._get_inference_semaphore():
+                raw_logit, spatial_tensor = sess.run(output_names, {input_name: single_view_nhwc})
 
         spatial_arr = np.asarray(spatial_tensor, dtype=np.float64)
+        if is_low_memory_mode():
+            release_memory()
         if spatial_arr.ndim != 4:
             raise ValueError(f"Expected 4D spatial tensor (1, C, H, W), got shape {spatial_arr.shape}")
 

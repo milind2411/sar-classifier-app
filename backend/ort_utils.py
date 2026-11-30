@@ -1,11 +1,37 @@
-"""Shared ONNX Runtime CPU session factory for v2 and v3 ensembles."""
+"""Shared ONNX Runtime CPU session factory and memory management helpers for v1, v2, and v3."""
 
+import ctypes
+import gc
 import os
 from pathlib import Path
+import sys
+import threading
 from typing import Callable, List, Optional
 
 import numpy as np
 import onnxruntime as ort
+
+_MODEL_SWAP_LOCK = threading.RLock()
+
+
+def is_low_memory_mode() -> bool:
+    """Return True when LOW_MEMORY_MODE enables strict 512 MB session swapping & arena disabling."""
+    return os.getenv("LOW_MEMORY_MODE", "0").strip().lower() in ("1", "true", "yes", "on")
+
+
+def get_model_swap_lock() -> threading.RLock:
+    """Return process-wide reentrant lock serializing model swaps and heavy inference."""
+    return _MODEL_SWAP_LOCK
+
+
+def release_memory() -> None:
+    """Collect unreachable Python objects and ask glibc on Linux to trim freed heap pages."""
+    gc.collect()
+    if sys.platform.startswith("linux"):
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
 
 
 def get_tta_batch_size() -> int:
@@ -57,8 +83,12 @@ def create_ort_session(
     so = ort.SessionOptions()
     so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-    so.enable_mem_pattern = True
     so.enable_mem_reuse = True
+    if is_low_memory_mode():
+        so.enable_cpu_mem_arena = False
+        so.enable_mem_pattern = False
+    else:
+        so.enable_mem_pattern = True
     so.inter_op_num_threads = 1
 
     resolved_threads = (

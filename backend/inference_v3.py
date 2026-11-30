@@ -30,7 +30,13 @@ import xgboost as xgb
 import inference_v2
 from conformal import compute_conformal_prediction_set
 from inference_v2 import CLIP, SARClassifierV2, _logit, _sigmoid
-from ort_utils import create_ort_session, get_tta_batch_size, run_session_microbatched
+from ort_utils import (
+    create_ort_session,
+    get_tta_batch_size,
+    is_low_memory_mode,
+    release_memory,
+    run_session_microbatched,
+)
 from preprocessing.feature_extraction import extract_features_dict
 from preprocessing.preprocessing_v2 import CHIP_SIZE, process_chip_v2, tta_views
 import xgb_inference
@@ -299,6 +305,21 @@ class SARClassifierV3:
             cls._sessions = sessions
 
     @classmethod
+    def unload_sessions(cls) -> None:
+        """Drop cached v3 ONNX Runtime sessions and trim freed C++/Python memory."""
+        with cls._lock:
+            if cls._sessions is not None:
+                for sess_list in cls._sessions.values():
+                    if isinstance(sess_list, list):
+                        sess_list.clear()
+                cls._sessions.clear()
+                cls._sessions = None
+            cls._v2_temps = None
+            cls._config = None
+            cls._xgb_booster = None
+        release_memory()
+
+    @classmethod
     def _run_logit_onnx_group(
         cls, sessions: List[ort.InferenceSession], views_nhwc: np.ndarray
     ) -> tuple[float, float]:
@@ -368,6 +389,17 @@ class SARClassifierV3:
         """Classify a single chip with v3 (6-model) or v3-lite (4-model native); `inc_angle` is ignored."""
         _ = inc_angle
         is_lite = variant in ("v3-lite", "v3_lite", "lite")
+        if is_lite and is_low_memory_mode():
+            dropped_v2 = False
+            with cls._lock:
+                if cls._sessions is not None:
+                    for v2_key in V2_ARTIFACT_KEYS:
+                        if v2_key in cls._sessions:
+                            cls._sessions.pop(v2_key, None)
+                            dropped_v2 = True
+            SARClassifierV2.unload_sessions()
+            if dropped_v2:
+                release_memory()
         cls.load(lite=is_lite)
         cfg = cls._config
         sessions = cls._sessions
@@ -459,7 +491,7 @@ class SARClassifierV3:
                 raw_views = None
                 hybrid_views = None
                 lee7_views = None
-                gc.collect()
+                release_memory()
 
         meta = variant_cfg["meta_learner"]
         temperatures = variant_cfg["temperatures"]
