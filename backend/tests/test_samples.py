@@ -3,10 +3,12 @@ Tests for the /api/samples endpoint catalog and sample retrieval router.
 """
 
 from pathlib import Path
+import pytest
 from fastapi.testclient import TestClient
 from main import app
 
 client = TestClient(app)
+SAMPLE_CHIPS_DIR = Path(__file__).resolve().parents[2] / "local_data" / "sample_chips"
 
 
 def test_list_samples_returns_catalog():
@@ -32,6 +34,10 @@ def test_list_samples_returns_catalog():
         assert isinstance(item["tags"], list)
 
 
+@pytest.mark.skipif(
+    not (SAMPLE_CHIPS_DIR / "ship_1.npz").exists(),
+    reason="Sample chip ship_1.npz not present in gitignored local_data/",
+)
 def test_get_sample_chip_valid_ship():
     """Verify GET /api/samples/ship_1 returns complete radar chip arrays."""
     response = client.get("/api/samples/ship_1")
@@ -45,6 +51,10 @@ def test_get_sample_chip_valid_ship():
     assert isinstance(data["inc_angle"], float)
 
 
+@pytest.mark.skipif(
+    not (SAMPLE_CHIPS_DIR / "iceberg_1.npz").exists(),
+    reason="Sample chip iceberg_1.npz not present in gitignored local_data/",
+)
 def test_get_sample_chip_valid_iceberg():
     """Verify GET /api/samples/iceberg_1 returns complete radar chip arrays."""
     response = client.get("/api/samples/iceberg_1")
