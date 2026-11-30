@@ -25,6 +25,8 @@ export default function AnalysisPage() {
     error,
     backendOnline,
     isColdStart,
+    gradcamAvailable,
+    gradcamUnavailableReason,
     compareResult,
     sweepData,
     gradcamData,
@@ -418,7 +420,7 @@ export default function AnalysisPage() {
                   >
                     <span>Grad-CAM</span>
                     <span className="text-[11px] px-1.5 py-0.5 rounded bg-paper-2 border border-rule text-muted">
-                      v1
+                      {gradcamAvailable === false ? 'disabled' : 'v1'}
                     </span>
                     {gradcamData && <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-ok" />}
                   </button>
@@ -501,6 +503,25 @@ export default function AnalysisPage() {
                           confidence={result?.confidence || 0.99}
                           onClose={() => setGradcamData(null)}
                         />
+                      ) : gradcamAvailable === false ? (
+                        <div className="p-6 rounded-md bg-paper-3 border border-rule text-center space-y-3">
+                          <div className="max-w-lg mx-auto space-y-1.5">
+                            <h4 className="text-sm font-medium text-ink">
+                              Legacy Grad-CAM (v1) is disabled on lightweight cloud hosting
+                            </h4>
+                            <p className="text-xs text-muted leading-relaxed">
+                              {gradcamUnavailableReason ||
+                                'Optional TensorFlow/Keras Grad-CAM is excluded from slim production deployments so ONNX inference stays lightweight. Use Native v3 Explainability for ONNX ConvNeXt Eigen-CAM spatial heatmaps and 58-feature XGBoost TreeSHAP attribution.'}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('explain_v3')}
+                            className="btn-primary text-xs"
+                          >
+                            Open Native v3 Explainability (Eigen-CAM + TreeSHAP)
+                          </button>
+                        </div>
                       ) : (
                         <div className="py-8 text-center space-y-3">
                           <div className="max-w-md mx-auto space-y-1">
