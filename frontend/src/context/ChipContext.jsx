@@ -10,6 +10,8 @@ import {
   fetchModels,
   loadSampleChip,
   submitPredictionReview,
+  subscribeColdStartRetries,
+  COLD_START_MESSAGE,
 } from '../api';
 import {
   DEFAULT_MODEL,
@@ -94,8 +96,26 @@ export function ChipProvider({ children }) {
   const [error, setError] = useState(null);
   const [backendOnline, setBackendOnline] = useState(null);
   const [isColdStart, setIsColdStart] = useState(false);
+  const [coldStartRetrying, setColdStartRetrying] = useState(false);
   const [gradcamAvailable, setGradcamAvailable] = useState(true);
   const [gradcamUnavailableReason, setGradcamUnavailableReason] = useState(null);
+
+  const markBackendOnline = useCallback(() => {
+    setBackendOnline(true);
+    setIsColdStart(false);
+    setError((prev) => (prev === COLD_START_MESSAGE ? null : prev));
+  }, []);
+
+  useEffect(() => {
+    return subscribeColdStartRetries(setColdStartRetrying);
+  }, []);
+
+  // Automatically clear any stale cold-start banner whenever health is green and no retry is active
+  useEffect(() => {
+    if (backendOnline === true && !coldStartRetrying && isColdStart) {
+      setIsColdStart(false);
+    }
+  }, [backendOnline, coldStartRetrying, isColdStart]);
 
   const applyModelsMetadata = useCallback((data) => {
     if (!data) return;
@@ -129,7 +149,7 @@ export function ChipProvider({ children }) {
       const online = data?.status === 'ok';
       setBackendOnline(online);
       if (online) {
-        setIsColdStart(false);
+        markBackendOnline();
         if (data?.gradcam_available === false) {
           setGradcamAvailable(false);
         } else if (data?.gradcam_available === true) {
@@ -253,15 +273,18 @@ export function ChipProvider({ children }) {
         setResult(res);
         setCompareResult(null);
       }
-      setBackendOnline(true);
-      setIsColdStart(false);
+      markBackendOnline();
     } catch (err) {
-      setIsColdStart(Boolean(err?.isColdStart));
+      const coldErr = Boolean(err?.isColdStart);
+      if (coldErr) {
+        setBackendOnline(false);
+      }
+      setIsColdStart(coldErr);
       setError(err.message);
     } finally {
       setLoading(false);
     }
-  }, [chip, modelMode, selectedModel]);
+  }, [chip, modelMode, selectedModel, markBackendOnline]);
 
   // ── Run Dual-Model Comparison directly ──
   const handleRunComparison = useCallback(async () => {
@@ -278,12 +301,16 @@ export function ChipProvider({ children }) {
         confidence: compRes.resnet.confidence,
         telemetry: compRes.telemetry,
       });
+      markBackendOnline();
     } catch (err) {
+      const coldErr = Boolean(err?.isColdStart);
+      if (coldErr) setBackendOnline(false);
+      setIsColdStart(coldErr);
       setError(`Comparison failed: ${err.message}`);
     } finally {
       setLoading(false);
     }
-  }, [chip]);
+  }, [chip, markBackendOnline]);
 
   // ── Grad-CAM ──
   const handleGradcam = useCallback(async () => {
@@ -294,20 +321,22 @@ export function ChipProvider({ children }) {
       const diagAngle = chip.inc_angle ?? 39.5;
       const res = await gradcam(chip.band_1, chip.band_2, diagAngle);
       setGradcamData(res);
-      setBackendOnline(true);
-      setIsColdStart(false);
+      markBackendOnline();
     } catch (err) {
       if (err?.isFeatureUnavailable || err?.status === 503) {
         setGradcamAvailable(false);
         setGradcamUnavailableReason(err.message);
+        markBackendOnline();
         return;
       }
-      setIsColdStart(Boolean(err?.isColdStart));
+      const coldErr = Boolean(err?.isColdStart);
+      if (coldErr) setBackendOnline(false);
+      setIsColdStart(coldErr);
       setError(`Grad-CAM: ${err.message}`);
     } finally {
       setGradcamLoading(false);
     }
-  }, [chip]);
+  }, [chip, markBackendOnline]);
 
   // ── Native v3 Explainability (TreeSHAP + ONNX Eigen-CAM) ──
   const handleExplainV3 = useCallback(async () => {
@@ -318,12 +347,16 @@ export function ChipProvider({ children }) {
       const targetModel = selectedModel === 'v3-lite' ? 'v3-lite' : 'v3';
       const res = await explainV3(chip.band_1, chip.band_2, targetModel);
       setExplainV3Data(res);
+      markBackendOnline();
     } catch (err) {
+      const coldErr = Boolean(err?.isColdStart);
+      if (coldErr) setBackendOnline(false);
+      setIsColdStart(coldErr);
       setError(`Native v3 Explainability: ${err.message}`);
     } finally {
       setExplainV3Loading(false);
     }
-  }, [chip, selectedModel]);
+  }, [chip, selectedModel, markBackendOnline]);
 
   // ── Analyst HITL Review (Confirm / Override) ──
   const handleReviewPrediction = useCallback(
@@ -364,12 +397,16 @@ export function ChipProvider({ children }) {
     try {
       const res = await angleSweep(chip.band_1, chip.band_2);
       setSweepData(res.points);
+      markBackendOnline();
     } catch (err) {
+      const coldErr = Boolean(err?.isColdStart);
+      if (coldErr) setBackendOnline(false);
+      setIsColdStart(coldErr);
       setError(`Angle sweep: ${err.message}`);
     } finally {
       setSweepLoading(false);
     }
-  }, [chip]);
+  }, [chip, markBackendOnline]);
 
   // ── Unified Comprehensive Full Analysis Pipeline ──
   const handleExecuteFullPipeline = useCallback(async () => {
@@ -412,10 +449,11 @@ export function ChipProvider({ children }) {
       setSweepData(sweepRes.points);
       setExplainV3Data(explainV3Res);
       if (gradcamRes) setGradcamData(gradcamRes);
-      setBackendOnline(true);
-      setIsColdStart(false);
+      markBackendOnline();
     } catch (err) {
-      setIsColdStart(Boolean(err?.isColdStart));
+      const coldErr = Boolean(err?.isColdStart);
+      if (coldErr) setBackendOnline(false);
+      setIsColdStart(coldErr);
       setError(`Full pipeline execution failed: ${err.message}`);
     } finally {
       setFullPipelineLoading(false);
@@ -424,7 +462,7 @@ export function ChipProvider({ children }) {
       setSweepLoading(false);
       setGradcamLoading(false);
     }
-  }, [chip, selectedModel, gradcamAvailable]);
+  }, [chip, selectedModel, gradcamAvailable, markBackendOnline]);
 
   // ── Export Classification Report ──
   const handleExportReport = useCallback(() => {
@@ -608,6 +646,7 @@ END OF REPORT — SAR-VISION ATR ANALYSIS
     setError,
     backendOnline,
     isColdStart,
+    coldStartRetrying,
     gradcamAvailable,
     gradcamUnavailableReason,
     handleClassify,

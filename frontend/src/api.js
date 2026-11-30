@@ -65,6 +65,28 @@ export const REQUEST_TIMEOUT_MS = 90_000;
 
 const RETRY_BACKOFF_MS = [3_000, 6_000];
 
+let activeColdStartRetries = 0;
+const coldStartRetryListeners = new Set();
+
+function notifyColdStartRetryListeners() {
+  const active = activeColdStartRetries > 0;
+  coldStartRetryListeners.forEach((listener) => {
+    try {
+      listener(active);
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+export function subscribeColdStartRetries(listener) {
+  coldStartRetryListeners.add(listener);
+  listener(activeColdStartRetries > 0);
+  return () => {
+    coldStartRetryListeners.delete(listener);
+  };
+}
+
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -85,91 +107,109 @@ async function isEngineHealthyNow(timeoutMs = 4_000) {
 }
 
 async function request(endpoint, body, timeoutMs = REQUEST_TIMEOUT_MS) {
-  for (let attempt = 0; attempt <= RETRY_BACKOFF_MS.length; attempt += 1) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let isRetryingThisRequest = false;
+  const markRetrying = () => {
+    if (!isRetryingThisRequest) {
+      isRetryingThisRequest = true;
+      activeColdStartRetries += 1;
+      notifyColdStartRetryListeners();
+    }
+  };
 
-    try {
-      const res = await fetch(`${BASE}${endpoint}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      });
+  try {
+    for (let attempt = 0; attempt <= RETRY_BACKOFF_MS.length; attempt += 1) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
 
-      if (res.status === 503 && isJsonResponse(res)) {
-        const bodyJson = await parseJsonSafe(res, endpoint).catch(() => null);
-        if (bodyJson && typeof bodyJson.detail === 'string' && bodyJson.detail.trim()) {
-          const featureErr = new Error(bodyJson.detail);
-          featureErr.status = 503;
-          featureErr.isFeatureUnavailable = true;
-          featureErr.isNonRetryable = true;
-          featureErr.isColdStart = false;
-          throw featureErr;
+      try {
+        const res = await fetch(`${BASE}${endpoint}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        });
+
+        if (res.status === 503 && isJsonResponse(res)) {
+          const bodyJson = await parseJsonSafe(res, endpoint).catch(() => null);
+          if (bodyJson && typeof bodyJson.detail === 'string' && bodyJson.detail.trim()) {
+            const featureErr = new Error(bodyJson.detail);
+            featureErr.status = 503;
+            featureErr.isFeatureUnavailable = true;
+            featureErr.isNonRetryable = true;
+            featureErr.isColdStart = false;
+            throw featureErr;
+          }
         }
-      }
 
-      if (res.status === 502 || res.status === 503) {
-        const healthy = await isEngineHealthyNow();
-        if (healthy) {
-          const oomErr = new Error(formatOomSuggestion(res.status));
-          oomErr.status = res.status;
-          oomErr.isColdStart = false;
-          oomErr.suggestV3Lite = true;
-          throw oomErr;
+        if (res.status === 502 || res.status === 503) {
+          const healthy = await isEngineHealthyNow();
+          if (healthy) {
+            const oomErr = new Error(formatOomSuggestion(res.status));
+            oomErr.status = res.status;
+            oomErr.isColdStart = false;
+            oomErr.suggestV3Lite = true;
+            throw oomErr;
+          }
+          if (attempt < RETRY_BACKOFF_MS.length) {
+            markRetrying();
+            await delay(RETRY_BACKOFF_MS[attempt]);
+            continue;
+          }
+          const retryExhaustedErr = new Error(
+            res.status === 502 ? formatOomSuggestion(502) : COLD_START_MESSAGE,
+          );
+          retryExhaustedErr.status = res.status;
+          retryExhaustedErr.isColdStart = res.status === 503;
+          retryExhaustedErr.suggestV3Lite = res.status === 502;
+          throw retryExhaustedErr;
         }
-        if (attempt < RETRY_BACKOFF_MS.length) {
-          await delay(RETRY_BACKOFF_MS[attempt]);
-          continue;
-        }
-        const retryExhaustedErr = new Error(
-          res.status === 502 ? formatOomSuggestion(502) : COLD_START_MESSAGE,
-        );
-        retryExhaustedErr.status = res.status;
-        retryExhaustedErr.isColdStart = res.status === 503;
-        retryExhaustedErr.suggestV3Lite = res.status === 502;
-        throw retryExhaustedErr;
-      }
 
-      if (!res.ok) {
-        const detail = await parseJsonSafe(res, endpoint).catch(() => ({}));
-        const err = new Error(detail.detail || `API error ${res.status}`);
-        err.status = res.status;
+        if (!res.ok) {
+          const detail = await parseJsonSafe(res, endpoint).catch(() => ({}));
+          const err = new Error(detail.detail || `API error ${res.status}`);
+          err.status = res.status;
+          throw err;
+        }
+        return await parseJsonSafe(res, endpoint);
+      } catch (err) {
+        if (err.name === 'AbortError') {
+          const timeoutErr = new Error(COLD_START_MESSAGE);
+          timeoutErr.isTimeout = true;
+          timeoutErr.isColdStart = true;
+          throw timeoutErr;
+        }
+        const isNetworkTypeErr =
+          err instanceof TypeError &&
+          (err.message?.toLowerCase().includes('fetch') || err.message?.toLowerCase().includes('network'));
+        if (isNetworkTypeErr) {
+          const healthy = await isEngineHealthyNow();
+          if (healthy) {
+            // A CORS-stripped 502 from Cloudflare while /health is 200 OK points to a worker OOM crash
+            const oomErr = new Error(formatOomSuggestion(502));
+            oomErr.status = 502;
+            oomErr.isColdStart = false;
+            oomErr.suggestV3Lite = true;
+            throw oomErr;
+          }
+          if (attempt < RETRY_BACKOFF_MS.length) {
+            markRetrying();
+            await delay(RETRY_BACKOFF_MS[attempt]);
+            continue;
+          }
+          const netErr = new Error(COLD_START_MESSAGE);
+          netErr.isNetworkError = true;
+          netErr.isColdStart = true;
+          throw netErr;
+        }
         throw err;
+      } finally {
+        clearTimeout(timer);
       }
-      return await parseJsonSafe(res, endpoint);
-    } catch (err) {
-      if (err.name === 'AbortError') {
-        const timeoutErr = new Error(COLD_START_MESSAGE);
-        timeoutErr.isTimeout = true;
-        timeoutErr.isColdStart = true;
-        throw timeoutErr;
-      }
-      const isNetworkTypeErr =
-        err instanceof TypeError &&
-        (err.message?.toLowerCase().includes('fetch') || err.message?.toLowerCase().includes('network'));
-      if (isNetworkTypeErr) {
-        const healthy = await isEngineHealthyNow();
-        if (healthy) {
-          // A CORS-stripped 502 from Cloudflare while /health is 200 OK points to a worker OOM crash
-          const oomErr = new Error(formatOomSuggestion(502));
-          oomErr.status = 502;
-          oomErr.isColdStart = false;
-          oomErr.suggestV3Lite = true;
-          throw oomErr;
-        }
-        if (attempt < RETRY_BACKOFF_MS.length) {
-          await delay(RETRY_BACKOFF_MS[attempt]);
-          continue;
-        }
-        const netErr = new Error(COLD_START_MESSAGE);
-        netErr.isNetworkError = true;
-        netErr.isColdStart = true;
-        throw netErr;
-      }
-      throw err;
-    } finally {
-      clearTimeout(timer);
+    }
+  } finally {
+    if (isRetryingThisRequest) {
+      activeColdStartRetries = Math.max(0, activeColdStartRetries - 1);
+      notifyColdStartRetryListeners();
     }
   }
 }
