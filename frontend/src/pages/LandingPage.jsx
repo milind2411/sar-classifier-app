@@ -132,8 +132,9 @@ function HeroChipSpecimen() {
               </span>
             )}
           </div>
-          <span className="text-xs text-muted">
+          <span className="text-xs text-muted text-center">
             False-color HH, HV, difference composite
+            {chipData?.is_synthetic ? ' · Simulated demo chip' : ''}
           </span>
         </div>
 

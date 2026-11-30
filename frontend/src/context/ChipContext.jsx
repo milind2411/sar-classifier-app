@@ -93,42 +93,73 @@ export function ChipProvider({ children }) {
   const [reviewSaving, setReviewSaving] = useState(false);
   const [error, setError] = useState(null);
   const [backendOnline, setBackendOnline] = useState(null);
+  const [isColdStart, setIsColdStart] = useState(false);
+
+  const applyModelsMetadata = useCallback((data) => {
+    if (!data) return;
+    setModelsInfo((prev) => ({
+      ...prev,
+      ...data,
+      v3: { ...prev.v3, ...(data.v3 || {}) },
+      v3_lite: { ...prev.v3_lite, ...(data.v3_lite || {}) },
+    }));
+    if (
+      data.default_model === 'v1' ||
+      data.default_model === 'v2' ||
+      data.default_model === 'v3' ||
+      data.default_model === 'v3-lite'
+    ) {
+      setSelectedModel(data.default_model);
+    }
+  }, []);
+
+  const syncHealthAndModels = useCallback(async (isMountedRef) => {
+    try {
+      const data = await checkHealth(15_000);
+      if (!isMountedRef.current) return false;
+      const online = data?.status === 'ok';
+      setBackendOnline(online);
+      if (online) {
+        setIsColdStart(false);
+        fetchModels(15_000)
+          .then((meta) => {
+            if (isMountedRef.current) applyModelsMetadata(meta);
+          })
+          .catch(() => {});
+      }
+      return online;
+    } catch {
+      if (isMountedRef.current) setBackendOnline(false);
+      return false;
+    }
+  }, [applyModelsMetadata]);
 
   // ── Health check & /api/models discovery on mount ──
   useEffect(() => {
-    let isMounted = true;
-    checkHealth()
-      .then((data) => {
-        if (isMounted) setBackendOnline(data.status === 'ok');
-      })
-      .catch(() => {
-        if (isMounted) setBackendOnline(false);
-      });
-    fetchModels()
-      .then((data) => {
-        if (!isMounted || !data) return;
-        setModelsInfo((prev) => ({
-          ...prev,
-          ...data,
-          v3: { ...prev.v3, ...(data.v3 || {}) },
-          v3_lite: { ...prev.v3_lite, ...(data.v3_lite || {}) },
-        }));
-        if (
-          data.default_model === 'v1' ||
-          data.default_model === 'v2' ||
-          data.default_model === 'v3' ||
-          data.default_model === 'v3-lite'
-        ) {
-          setSelectedModel(data.default_model);
-        }
-      })
-      .catch(() => {
-        // Gracefully keep DEFAULT_MODEL ('v3') fallback when /api/models is unavailable
-      });
+    const isMountedRef = { current: true };
+    syncHealthAndModels(isMountedRef);
     return () => {
-      isMounted = false;
+      isMountedRef.current = false;
     };
-  }, []);
+  }, [syncHealthAndModels]);
+
+  // ── Auto-retry health check while Render free-tier wakes from cold sleep ──
+  useEffect(() => {
+    if (backendOnline !== false) return undefined;
+    const isMountedRef = { current: true };
+    let attempts = 0;
+    const interval = setInterval(async () => {
+      attempts += 1;
+      const ok = await syncHealthAndModels(isMountedRef);
+      if (ok || attempts >= 9) {
+        clearInterval(interval);
+      }
+    }, 10_000);
+    return () => {
+      isMountedRef.current = false;
+      clearInterval(interval);
+    };
+  }, [backendOnline, syncHealthAndModels]);
 
   // ── Update incidence angle on active chip (used by v1 interactive control) ──
   const updateChipAngle = useCallback((nextAngle) => {
@@ -207,7 +238,10 @@ export function ChipProvider({ children }) {
         setResult(res);
         setCompareResult(null);
       }
+      setBackendOnline(true);
+      setIsColdStart(false);
     } catch (err) {
+      if (err?.isColdStart) setIsColdStart(true);
       setError(err.message);
     } finally {
       setLoading(false);
@@ -531,6 +565,7 @@ END OF REPORT — SAR-VISION ATR ANALYSIS
     error,
     setError,
     backendOnline,
+    isColdStart,
     handleClassify,
     handleRunComparison,
     handleGradcam,

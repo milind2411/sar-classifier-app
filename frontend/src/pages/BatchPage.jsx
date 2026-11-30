@@ -95,17 +95,14 @@ export default function BatchPage({ onInspectChip }) {
     setLoading(true);
     setError(null);
     try {
-      const loadedChips = [];
       const targets = sampleDatasets || [];
-      for (const s of targets) {
-        const data = await loadSampleChip(s.id);
-        loadedChips.push({
-          ...data,
-          name: `${s.id}.json`,
-          title: s.title,
-          trueLabel: s.target_type,
-        });
-      }
+      const fetchedChips = await Promise.all(targets.map((s) => loadSampleChip(s.id)));
+      const loadedChips = targets.map((s, idx) => ({
+        ...fetchedChips[idx],
+        name: `${s.id}.json`,
+        title: s.title,
+        trueLabel: s.target_type,
+      }));
 
       setChips(loadedChips);
 
@@ -451,6 +448,12 @@ export default function BatchPage({ onInspectChip }) {
       )}
 
       <motion.div variants={itemVariants} className="console-panel overflow-hidden">
+        {chips.some((c) => c.is_synthetic) && results.length > 0 && (
+          <div className="px-4 py-2.5 bg-paper-3 border-b border-rule text-xs text-muted">
+            <strong className="text-accent font-medium">Simulated demo batch:</strong>{' '}
+            Synthetic Sentinel-1 dB chips generated client-side matching catalog schema and contrast (Kaggle competition imagery is excluded from public deployments).
+          </div>
+        )}
         {results.length === 0 ? (
           <div className="p-12 text-center max-w-lg mx-auto space-y-4">
             <div className="w-14 h-14 rounded-md bg-paper-3 border border-rule text-cool mx-auto flex items-center justify-center">

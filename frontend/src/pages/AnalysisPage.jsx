@@ -155,13 +155,20 @@ export default function AnalysisPage() {
           </div>
 
           {backendOnline !== null && (
-            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-pill bg-paper-2 border border-rule text-xs text-ink-2">
+            <div
+              title={
+                backendOnline
+                  ? 'FastAPI analysis engine online'
+                  : 'Render free-tier engine waking from sleep or unavailable — retrying automatically'
+              }
+              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-pill bg-paper-2 border border-rule text-xs text-ink-2"
+            >
               <span
                 aria-hidden="true"
                 className={`w-2 h-2 rounded-full ${backendOnline ? 'bg-ok' : 'bg-accent'
                   }`}
               />
-              <span>{backendOnline ? 'Engine online' : 'Standby'}</span>
+              <span>{backendOnline ? 'Engine online' : 'Waking / Standby'}</span>
             </div>
           )}
 
@@ -265,14 +272,27 @@ export default function AnalysisPage() {
             {/* ── Left Column: Radar Observation & Imagery ── */}
             <div className="lg:col-span-5 space-y-4">
               <div className="console-panel p-4 sm:p-5 space-y-4">
-                <div className="flex items-center justify-between border-b border-rule pb-2.5">
-                  <h3 className="text-sm font-medium text-ink">
-                    Radar observation
-                  </h3>
+                <div className="flex items-center justify-between border-b border-rule pb-2.5 gap-2 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-medium text-ink">
+                      Radar observation
+                    </h3>
+                    {chip?.is_synthetic && (
+                      <span className="badge badge-iceberg text-[11px]">
+                        Simulated demo
+                      </span>
+                    )}
+                  </div>
                   <span className="num text-xs text-muted">
                     75 × 75 px (10 m/px)
                   </span>
                 </div>
+
+                {chip?.is_synthetic && (
+                  <p className="text-[11px] text-muted bg-paper-3 border border-rule rounded-md px-3 py-2 leading-relaxed m-0">
+                    Simulated Sentinel-1 dB chip generated client-side matching target geometry and contrast (Kaggle competition imagery is excluded from public deployments).
+                  </p>
+                )}
 
                 <div className="flex justify-center">
                   <ChipCanvas band1={chip.band_1} band2={chip.band_2} />
