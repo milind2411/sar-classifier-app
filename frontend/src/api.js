@@ -51,8 +51,12 @@ function getHealthUrl() {
 export const COLD_START_MESSAGE =
   'The analysis engine runs on free hosting and may take about a minute to wake up. Try again shortly.';
 
-export const OOM_502_SUGGESTION =
-  'Inference failed (HTTP 502 while engine health is OK — likely a 512 MB memory limit under heavy model load). Switch to v3-lite (Fast 4-Model) for reliable inference.';
+export function formatOomSuggestion(status = 502) {
+  const codeLabel = status ? `HTTP ${status}` : 'gateway disconnect';
+  return `Inference failed (${codeLabel} while engine health is OK — likely a 512 MB memory limit under heavy model load). Switch to v3-lite (Fast 4-Model) for reliable inference.`;
+}
+
+export const OOM_502_SUGGESTION = formatOomSuggestion(502);
 
 /**
  * Timeout in milliseconds sized safely above free-tier container cold start (90 seconds).
@@ -93,10 +97,22 @@ async function request(endpoint, body, timeoutMs = REQUEST_TIMEOUT_MS) {
         signal: controller.signal,
       });
 
+      if (res.status === 503 && isJsonResponse(res)) {
+        const bodyJson = await parseJsonSafe(res, endpoint).catch(() => null);
+        if (bodyJson && typeof bodyJson.detail === 'string' && bodyJson.detail.trim()) {
+          const featureErr = new Error(bodyJson.detail);
+          featureErr.status = 503;
+          featureErr.isFeatureUnavailable = true;
+          featureErr.isNonRetryable = true;
+          featureErr.isColdStart = false;
+          throw featureErr;
+        }
+      }
+
       if (res.status === 502 || res.status === 503) {
         const healthy = await isEngineHealthyNow();
         if (healthy) {
-          const oomErr = new Error(OOM_502_SUGGESTION);
+          const oomErr = new Error(formatOomSuggestion(res.status));
           oomErr.status = res.status;
           oomErr.isColdStart = false;
           oomErr.suggestV3Lite = true;
@@ -107,7 +123,7 @@ async function request(endpoint, body, timeoutMs = REQUEST_TIMEOUT_MS) {
           continue;
         }
         const retryExhaustedErr = new Error(
-          res.status === 502 ? OOM_502_SUGGESTION : COLD_START_MESSAGE,
+          res.status === 502 ? formatOomSuggestion(502) : COLD_START_MESSAGE,
         );
         retryExhaustedErr.status = res.status;
         retryExhaustedErr.isColdStart = res.status === 503;
@@ -136,7 +152,7 @@ async function request(endpoint, body, timeoutMs = REQUEST_TIMEOUT_MS) {
         const healthy = await isEngineHealthyNow();
         if (healthy) {
           // A CORS-stripped 502 from Cloudflare while /health is 200 OK points to a worker OOM crash
-          const oomErr = new Error(OOM_502_SUGGESTION);
+          const oomErr = new Error(formatOomSuggestion(502));
           oomErr.status = 502;
           oomErr.isColdStart = false;
           oomErr.suggestV3Lite = true;

@@ -94,6 +94,8 @@ export function ChipProvider({ children }) {
   const [error, setError] = useState(null);
   const [backendOnline, setBackendOnline] = useState(null);
   const [isColdStart, setIsColdStart] = useState(false);
+  const [gradcamAvailable, setGradcamAvailable] = useState(true);
+  const [gradcamUnavailableReason, setGradcamUnavailableReason] = useState(null);
 
   const applyModelsMetadata = useCallback((data) => {
     if (!data) return;
@@ -104,6 +106,12 @@ export function ChipProvider({ children }) {
       v3_lite: { ...prev.v3_lite, ...(data.v3_lite || {}) },
     }));
     const available = Array.isArray(data.available_models) ? data.available_models : null;
+    if (data.gradcam_available === false || (available && !available.includes('v1'))) {
+      setGradcamAvailable(false);
+    } else if (data.gradcam_available === true) {
+      setGradcamAvailable(true);
+      setGradcamUnavailableReason(null);
+    }
     if (available && available.length > 0) {
       setSelectedModel((prev) => {
         if (available.includes(prev)) return prev;
@@ -122,11 +130,17 @@ export function ChipProvider({ children }) {
       setBackendOnline(online);
       if (online) {
         setIsColdStart(false);
+        if (data?.gradcam_available === false) {
+          setGradcamAvailable(false);
+        } else if (data?.gradcam_available === true) {
+          setGradcamAvailable(true);
+          setGradcamUnavailableReason(null);
+        }
         fetchModels(15_000)
           .then((meta) => {
             if (isMountedRef.current) applyModelsMetadata(meta);
           })
-          .catch(() => {});
+          .catch(() => { });
       }
       return online;
     } catch {
@@ -280,7 +294,15 @@ export function ChipProvider({ children }) {
       const diagAngle = chip.inc_angle ?? 39.5;
       const res = await gradcam(chip.band_1, chip.band_2, diagAngle);
       setGradcamData(res);
+      setBackendOnline(true);
+      setIsColdStart(false);
     } catch (err) {
+      if (err?.isFeatureUnavailable || err?.status === 503) {
+        setGradcamAvailable(false);
+        setGradcamUnavailableReason(err.message);
+        return;
+      }
+      setIsColdStart(Boolean(err?.isColdStart));
       setError(`Grad-CAM: ${err.message}`);
     } finally {
       setGradcamLoading(false);
@@ -316,11 +338,11 @@ export function ChipProvider({ children }) {
         setResult((prev) =>
           prev
             ? {
-                ...prev,
-                analyst_label: updated?.analyst_label || analystLabel,
-                analyst_notes: updated?.analyst_notes ?? analystNotes ?? null,
-                reviewed_at: updated?.reviewed_at || new Date().toISOString(),
-              }
+              ...prev,
+              analyst_label: updated?.analyst_label || analystLabel,
+              analyst_notes: updated?.analyst_notes ?? analystNotes ?? null,
+              reviewed_at: updated?.reviewed_at || new Date().toISOString(),
+            }
             : prev,
         );
         return updated;
@@ -352,21 +374,35 @@ export function ChipProvider({ children }) {
   // ── Unified Comprehensive Full Analysis Pipeline ──
   const handleExecuteFullPipeline = useCallback(async () => {
     if (!chip) return;
+    const runLegacyGradcam = gradcamAvailable !== false;
     setFullPipelineLoading(true);
     setLoading(true);
+    setExplainV3Loading(true);
     setSweepLoading(true);
-    setGradcamLoading(true);
+    setGradcamLoading(runLegacyGradcam);
     setError(null);
     try {
       const diagAngle = chip.inc_angle ?? 39.5;
+      const explainModel = selectedModel === 'v3-lite' ? 'v3-lite' : 'v3';
       const compPromise = compare(chip.band_1, chip.band_2, diagAngle);
       const sweepPromise = angleSweep(chip.band_1, chip.band_2);
-      const gradcamPromise = gradcam(chip.band_1, chip.band_2, diagAngle);
+      const explainV3Promise = explainV3(chip.band_1, chip.band_2, explainModel);
+      const gradcamPromise = runLegacyGradcam
+        ? gradcam(chip.band_1, chip.band_2, diagAngle).catch((err) => {
+          if (err?.isFeatureUnavailable || err?.status === 503) {
+            setGradcamAvailable(false);
+            setGradcamUnavailableReason(err.message);
+            return null;
+          }
+          throw err;
+        })
+        : Promise.resolve(null);
       const predictPromise = predict(chip.band_1, chip.band_2, chip.inc_angle, selectedModel);
 
-      const [compRes, sweepRes, gradcamRes, predRes] = await Promise.all([
+      const [compRes, sweepRes, explainV3Res, gradcamRes, predRes] = await Promise.all([
         compPromise,
         sweepPromise,
+        explainV3Promise,
         gradcamPromise,
         predictPromise,
       ]);
@@ -374,16 +410,21 @@ export function ChipProvider({ children }) {
       setCompareResult(compRes);
       setResult(predRes);
       setSweepData(sweepRes.points);
-      setGradcamData(gradcamRes);
+      setExplainV3Data(explainV3Res);
+      if (gradcamRes) setGradcamData(gradcamRes);
+      setBackendOnline(true);
+      setIsColdStart(false);
     } catch (err) {
+      setIsColdStart(Boolean(err?.isColdStart));
       setError(`Full pipeline execution failed: ${err.message}`);
     } finally {
       setFullPipelineLoading(false);
       setLoading(false);
+      setExplainV3Loading(false);
       setSweepLoading(false);
       setGradcamLoading(false);
     }
-  }, [chip, selectedModel]);
+  }, [chip, selectedModel, gradcamAvailable]);
 
   // ── Export Classification Report ──
   const handleExportReport = useCallback(() => {
@@ -567,6 +608,8 @@ END OF REPORT — SAR-VISION ATR ANALYSIS
     setError,
     backendOnline,
     isColdStart,
+    gradcamAvailable,
+    gradcamUnavailableReason,
     handleClassify,
     handleRunComparison,
     handleGradcam,
