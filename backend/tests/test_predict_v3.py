@@ -923,4 +923,227 @@ def test_v3_tta_microbatch_sizes_and_gc_collect(monkeypatch, tmp_path):
         _reset_v3_singleton()
 
 
+def test_low_memory_ort_options_and_release_memory_malloc_trim(monkeypatch, tmp_path):
+    """Verify LOW_MEMORY_MODE=1 disables ORT CPU arenas/mem_pattern and release_memory invokes malloc_trim(0)."""
+    import ort_utils
+
+    captured = {}
+
+    class _MockFactory:
+        def __call__(self, path, sess_options=None, providers=None):
+            captured["sess_options"] = sess_options
+            return "low_mem_sess"
+
+    monkeypatch.setenv("LOW_MEMORY_MODE", "1")
+    out = ort_utils.create_ort_session(tmp_path / "dummy.onnx", session_factory=_MockFactory())
+    assert out == "low_mem_sess"
+    so = captured["sess_options"]
+    assert so.enable_cpu_mem_arena is False
+    assert so.enable_mem_pattern is False
+
+    gc_calls = []
+    trim_args = []
+
+    class _FakeLibC:
+        def malloc_trim(self, pad):
+            trim_args.append(pad)
+            return 1
+
+    monkeypatch.setattr(ort_utils.gc, "collect", lambda: gc_calls.append(1) or 0)
+    monkeypatch.setattr(ort_utils.sys, "platform", "linux")
+    monkeypatch.setattr(ort_utils.ctypes, "CDLL", lambda name: _FakeLibC())
+
+    ort_utils.release_memory()
+    assert len(gc_calls) == 1
+    assert trim_args == [0]
+
+
+def test_low_memory_unload_sessions_and_startup_prewarm(monkeypatch):
+    """Verify unload_sessions() clears v1/v2/v3/explain_v3 caches and LOW_MEMORY_MODE=1 prewarms only v3-lite."""
+    import main
+    import ort_utils
+    from explain_v3 import ExplainV3Service
+    from inference import SARClassifier
+    from inference_v2 import SARClassifierV2
+
+    release_calls = []
+    monkeypatch.setattr(ort_utils, "release_memory", lambda: release_calls.append("ort"))
+    monkeypatch.setattr("inference.release_memory", lambda: release_calls.append("v1"))
+    monkeypatch.setattr("inference_v2.release_memory", lambda: release_calls.append("v2"))
+    monkeypatch.setattr("inference_v3.release_memory", lambda: release_calls.append("v3"))
+    monkeypatch.setattr("explain_v3.release_memory", lambda: release_calls.append("explain"))
+
+    SARClassifier._session = object()
+    SARClassifierV2._sessions = {"effv2s": object()}
+    SARClassifierV3._sessions = {"convnext_tiny": [object()]}
+
+    SARClassifier.unload_sessions()
+    assert SARClassifier._session is None
+    SARClassifierV2.unload_sessions()
+    assert SARClassifierV2._sessions is None
+    SARClassifierV3.unload_sessions()
+    assert SARClassifierV3._sessions is None
+
+    SARClassifierV3._sessions = {"convnext_tiny": [object()]}
+    ExplainV3Service.unload_sessions()
+    assert SARClassifierV3._sessions is None
+    assert "explain" in release_calls and "v1" in release_calls and "v2" in release_calls and "v3" in release_calls
+
+    prewarm_events = []
+    monkeypatch.setenv("LOW_MEMORY_MODE", "1")
+    monkeypatch.setattr(main.SARClassifierV3, "load", lambda lite=False: prewarm_events.append(("v3", lite)))
+    monkeypatch.setattr(main, "_prewarm_v2", lambda: prewarm_events.append(("v2", False)))
+    monkeypatch.setattr(main, "_prewarm_v3", lambda: prewarm_events.append(("v3_full", False)))
+    monkeypatch.setattr(main, "_prewarm_gradcam", lambda: prewarm_events.append(("gradcam", False)))
+    monkeypatch.setattr(main, "release_memory", lambda: prewarm_events.append(("release", True)))
+
+    main._prewarm_models()
+    assert prewarm_events == [("v3", True), ("release", True)]
+
+
+def test_low_memory_angle_sweep_and_compare_swap_sequential(monkeypatch, tmp_path):
+    """Verify /angle-sweep and /compare swap sessions cleanly, run sequentially at batch_size=1, and return 200 OK."""
+    import inference
+    from inference import SARClassifier
+    from inference_v2 import SARClassifierV2
+    from xgb_inference import XGBoostBaselineClassifier
+
+    dummy_onnx = tmp_path / "sar_classifier.onnx"
+    dummy_onnx.write_bytes(b"stub")
+    monkeypatch.setenv("LOW_MEMORY_MODE", "1")
+    monkeypatch.setattr(inference, "MODEL_PATH", dummy_onnx)
+    monkeypatch.setattr(predict_module, "log_prediction", lambda **kw: None)
+
+    events = []
+    seen_shapes = []
+
+    class _FakeResNetSess:
+        def run(self, _out, feeds):
+            img = feeds["sar_image_input"]
+            ang = feeds["inc_angle_input"]
+            seen_shapes.append((tuple(img.shape), tuple(ang.shape)))
+            events.append("v1_run")
+            assert img.shape == (1, 75, 75, 3)
+            assert ang.shape == (1, 1)
+            return [np.array([[0.32]], dtype=np.float32)]
+
+    monkeypatch.setattr(inference.ort, "InferenceSession", lambda *a, **k: _FakeResNetSess())
+
+    orig_v3_unload = SARClassifierV3.unload_sessions
+    orig_v2_unload = SARClassifierV2.unload_sessions
+    orig_v1_unload = SARClassifier.unload_sessions
+
+    def _track_v3_unload():
+        events.append("unload_v3")
+        orig_v3_unload()
+
+    def _track_v2_unload():
+        events.append("unload_v2")
+        orig_v2_unload()
+
+    def _track_v1_unload():
+        events.append("unload_v1")
+        orig_v1_unload()
+
+    monkeypatch.setattr(SARClassifierV3, "unload_sessions", _track_v3_unload)
+    monkeypatch.setattr(SARClassifierV2, "unload_sessions", _track_v2_unload)
+    monkeypatch.setattr(SARClassifier, "unload_sessions", _track_v1_unload)
+
+    SARClassifier._session = None
+    SARClassifierV3._sessions = {"convnext_tiny": [object()]}
+    SARClassifierV2._sessions = {"effv2s": object()}
+
+    try:
+        b1, b2 = _chip_arrays(seed=51)
+
+        # 1. Angle sweep with 15 angles -> swapped out v3/v2, capped <= 11 sequential batch_size=1 steps, unloaded v1
+        resp_sweep = client.post(
+            "/api/predict/angle-sweep",
+            json={"band_1": b1, "band_2": b2, "angles": list(range(20, 50, 2))},
+        )
+        assert resp_sweep.status_code == 200
+        pts = resp_sweep.json()["points"]
+        assert len(pts) == 11
+        assert len(seen_shapes) == 11
+        assert all(s == ((1, 75, 75, 3), (1, 1)) for s in seen_shapes)
+        assert SARClassifierV3._sessions is None
+        assert SARClassifierV2._sessions is None
+        assert SARClassifier._session is None
+        assert events[:2] == ["unload_v3", "unload_v2"]
+        assert events[-1] == "unload_v1"
+
+        # 2. Compare models -> swapped out v3/v2, ran v1 ResNet50, unloaded v1 BEFORE XGBoost ran
+        events.clear()
+        seen_shapes.clear()
+        SARClassifierV3._sessions = {"convnext_tiny": [object()]}
+        SARClassifierV2._sessions = {"effv2s": object()}
+
+        def _fake_xgb_predict(b1_in, b2_in, inc_angle=None):
+            events.append("xgb_run")
+            assert SARClassifier._session is None, "v1 ResNet50 must be unloaded before XGBoost runs"
+            return 0.72, "iceberg", 0.72, 4.2, {"glcm_hh_contrast_d1": 1.2, "diff_skew": 0.1}
+
+        monkeypatch.setattr(XGBoostBaselineClassifier, "predict", _fake_xgb_predict)
+        monkeypatch.setattr(XGBoostBaselineClassifier, "get_top_feature_names", lambda limit=7: ["glcm_hh_contrast_d1"])
+
+        resp_cmp = client.post(
+            "/api/predict/compare",
+            json={"band_1": b1, "band_2": b2, "inc_angle": 39.5},
+        )
+        assert resp_cmp.status_code == 200
+        body = resp_cmp.json()
+        assert body["resnet"]["predicted_class"] == "ship"
+        assert body["xgboost"]["predicted_class"] == "iceberg"
+        assert events == ["unload_v3", "unload_v2", "v1_run", "unload_v1", "xgb_run"]
+        assert SARClassifier._session is None
+    finally:
+        SARClassifier._session = None
+        SARClassifierV2._sessions = None
+        _reset_v3_singleton()
+
+
+def test_low_memory_real_onnx_v3_lite_sweep_and_compare_cycle(monkeypatch, synthetic_chip):
+    """End-to-end check with real local ONNX models under LOW_MEMORY_MODE=1."""
+    import inference
+    import xgb_inference
+    from inference import SARClassifier
+
+    if not (
+        SARClassifierV3.is_available_lite()
+        and inference.MODEL_PATH.exists()
+        and xgb_inference.MODEL_PATH.exists()
+    ):
+        pytest.skip("Full local ONNX/XGBoost artifacts not present; skipping real low-memory cycle.")
+
+    monkeypatch.setenv("LOW_MEMORY_MODE", "1")
+    monkeypatch.setenv("V3_TTA_BATCH_SIZE", "1")
+    monkeypatch.setenv("V3_PARALLEL_EXEC", "0")
+    SARClassifier._session = None
+    _reset_v3_singleton()
+
+    try:
+        b1, b2, ang = synthetic_chip["band_1"], synthetic_chip["band_2"], synthetic_chip["inc_angle"]
+
+        r_lite = client.post("/api/predict?model=v3-lite", json={"band_1": b1, "band_2": b2})
+        assert r_lite.status_code == 200
+        assert SARClassifierV3._sessions is not None
+
+        r_sweep = client.post("/api/predict/angle-sweep", json={"band_1": b1, "band_2": b2})
+        assert r_sweep.status_code == 200
+        assert len(r_sweep.json()["points"]) == 9
+        assert SARClassifierV3._sessions is None
+        assert SARClassifier._session is None
+
+        r_cmp = client.post("/api/predict/compare", json={"band_1": b1, "band_2": b2, "inc_angle": ang})
+        assert r_cmp.status_code == 200
+        assert SARClassifier._session is None
+
+        r_lite2 = client.post("/api/predict?model=v3-lite", json={"band_1": b1, "band_2": b2})
+        assert r_lite2.status_code == 200
+        assert r_lite2.json()["predicted_class"] == r_lite.json()["predicted_class"]
+    finally:
+        SARClassifier._session = None
+        _reset_v3_singleton()
+
+
 

@@ -13,11 +13,13 @@ import numpy as np
 import onnxruntime as ort
 
 from logging_config import get_logger
-from preprocessing.sar_preprocessing import process_chip_for_inference
+from ort_utils import create_ort_session, is_low_memory_mode, release_memory
+from preprocessing.sar_preprocessing import build_composite_tensor, prepare_angle, process_chip_for_inference
 
 MODEL_PATH = Path(__file__).parent / "models" / "sar_classifier.onnx"
 
 DEFAULT_SWEEP_ANGLES = [float(a) for a in range(30, 47, 2)]  # 30,32,...,46
+LOW_MEMORY_MAX_SWEEP_POINTS = 11
 
 # Clip probabilities away from exact 0/1 for numerical stability downstream
 # (matches the clipping mentioned in the project's log-loss stabilization step).
@@ -58,11 +60,20 @@ class SARClassifier:
                             "Make sure sar_classifier.onnx is in backend/models/."
                         )
                     logger.info("Loading ONNX inference session from %s...", MODEL_PATH.name)
-                    cls._session = ort.InferenceSession(
-                        str(MODEL_PATH), providers=["CPUExecutionProvider"]
+                    cls._session = create_ort_session(
+                        MODEL_PATH, session_factory=ort.InferenceSession
                     )
                     logger.info("ONNX inference session loaded successfully.")
         return cls._session
+
+    @classmethod
+    def unload_sessions(cls) -> None:
+        """Drop the cached v1 ONNX Runtime session and return freed memory to the OS."""
+        with cls._lock:
+            if cls._session is not None:
+                cls._session = None
+                logger.info("Unloaded v1 ONNX inference session.")
+        release_memory()
 
     @classmethod
     def _raw_probability(cls, band_1: List[float], band_2: List[float], inc_angle: float) -> float:
@@ -82,16 +93,31 @@ class SARClassifier:
     @classmethod
     def angle_sweep(cls, band_1: List[float], band_2: List[float], angles: Optional[List[float]] = None):
         """
-        Re-run inference on the SAME chip across a range of incidence angles,
+        Re-run inference sequentially at batch_size=1 on the SAME chip across a range of incidence angles,
         holding the image content fixed. Powers the angle-sensitivity chart.
         Note: this only varies the angle branch input — it does NOT
         re-simulate how backscatter would physically change at a different
         angle, since that would require re-imaging the scene. It shows how
         the *trained model* responds to the angle feature in isolation.
         """
-        sweep_angles = angles if angles else DEFAULT_SWEEP_ANGLES
+        sweep_angles = list(angles) if angles else list(DEFAULT_SWEEP_ANGLES)
+        if is_low_memory_mode() and len(sweep_angles) > 12:
+            indices = np.linspace(0, len(sweep_angles) - 1, LOW_MEMORY_MAX_SWEEP_POINTS, dtype=int)
+            sweep_angles = [sweep_angles[int(i)] for i in indices]
+
+        session = cls.get_session()
+        chip_norm = build_composite_tensor(band_1, band_2)
+        image_batch = np.expand_dims(chip_norm, axis=0)  # (1, 75, 75, 3)
+
         points = []
         for angle in sweep_angles:
-            prob = cls._raw_probability(band_1, band_2, angle)
+            outputs = session.run(
+                None,
+                {
+                    "sar_image_input": image_batch,
+                    "inc_angle_input": prepare_angle(angle),
+                },
+            )
+            prob = float(np.clip(float(np.array(outputs[0]).squeeze()), EPSILON, 1 - EPSILON))
             points.append({"angle": angle, "probability_iceberg": prob})
         return points

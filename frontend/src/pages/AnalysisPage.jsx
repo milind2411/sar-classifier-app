@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import Dropzone from '../components/Dropzone';
 import ChipCanvas from '../components/ChipCanvas';
 import ResultsPanel from '../components/ResultsPanel';
@@ -44,6 +44,7 @@ export default function AnalysisPage() {
     gradcamLoading,
     explainV3Loading,
     sweepLoading,
+    compareLoading,
     fullPipelineLoading,
     selectedModel,
     setSelectedModel,
@@ -60,9 +61,25 @@ export default function AnalysisPage() {
 
   const activeMeta = getModelMeta(selectedModel);
   const [angleDraft, setAngleDraft] = useState('');
+  const [compareAngleDraft, setCompareAngleDraft] = useState('39.5');
+  const autoTabFetchedRef = useRef(new Set());
+
+  const getValidCompareAngle = () => {
+    const num = Number(compareAngleDraft);
+    if (compareAngleDraft !== '' && Number.isFinite(num)) {
+      return Math.min(60, Math.max(15, num));
+    }
+    return chip?.inc_angle ?? 39.5;
+  };
+
   useEffect(() => {
     setAngleDraft(chip?.inc_angle != null ? String(chip.inc_angle) : '');
+    setCompareAngleDraft(chip?.inc_angle != null ? String(chip.inc_angle) : '39.5');
   }, [chip?.inc_angle]);
+
+  useEffect(() => {
+    autoTabFetchedRef.current.clear();
+  }, [chip?.band_1, chip?.band_2, chip?.name]);
 
   // Automatically trigger classification once when a chip is loaded (never auto-loop on error)
   useEffect(() => {
@@ -70,6 +87,38 @@ export default function AnalysisPage() {
       handleClassify();
     }
   }, [chip, result, loading, error, handleClassify]);
+
+  // Auto-trigger Angle Sweep or Compare Models cleanly when user opens either tab
+  useEffect(() => {
+    if (!chip || loading || fullPipelineLoading || error) return;
+    const chipKey = chip.name || chip.id || 'custom';
+    if (activeTab === 'sweep' && (!sweepData || sweepData.length === 0) && !sweepLoading) {
+      const k = `${chipKey}:sweep`;
+      if (!autoTabFetchedRef.current.has(k)) {
+        autoTabFetchedRef.current.add(k);
+        handleAngleSweep();
+      }
+    } else if (activeTab === 'compare' && !compareResult && !compareLoading) {
+      const k = `${chipKey}:compare`;
+      if (!autoTabFetchedRef.current.has(k)) {
+        autoTabFetchedRef.current.add(k);
+        handleRunComparison(getValidCompareAngle());
+      }
+    }
+  }, [
+    chip,
+    activeTab,
+    loading,
+    fullPipelineLoading,
+    error,
+    sweepData,
+    sweepLoading,
+    compareResult,
+    compareLoading,
+    compareAngleDraft,
+    handleAngleSweep,
+    handleRunComparison,
+  ]);
 
   // Instant real-time backscatter statistics
   const chipStats = useMemo(() => {
@@ -560,22 +609,22 @@ export default function AnalysisPage() {
                           currentAngle={chip?.inc_angle}
                         />
                       ) : (
-                        <div className="py-8 text-center space-y-3">
+                      <div className="py-8 text-center space-y-3">
                           <div className="max-w-md mx-auto space-y-1">
                             <h4 className="text-sm font-medium text-ink">
                               Simulate orbital pass geometry (ResNet50 v1)
                             </h4>
                             <p className="text-xs text-muted leading-relaxed">
-                              Evaluates 31 synthetic incidence steps from 30.0° to 46.0° to test if ResNet50 (v1) flips across viewing angles.
+                              Evaluates 9 incidence steps from 30.0° to 46.0° sequentially to test if ResNet50 (v1) flips across viewing angles.
                             </p>
                           </div>
                           <button
                             type="button"
                             onClick={handleAngleSweep}
-                            disabled={sweepLoading}
-                            className="btn-primary text-xs"
+                            disabled={sweepLoading || fullPipelineLoading || loading}
+                            className="btn-primary text-xs disabled:opacity-45"
                           >
-                            {sweepLoading ? 'Simulating…' : 'Simulate angle sensitivity'}
+                            {sweepLoading ? 'Simulating angle sweep…' : 'Simulate angle sensitivity'}
                           </button>
                         </div>
                       )}
@@ -586,14 +635,39 @@ export default function AnalysisPage() {
                     <div className="space-y-4">
                       <div className="p-3 rounded-pill bg-paper-3 border border-rule text-xs text-muted flex items-center justify-between flex-wrap gap-2">
                         <span>
-                          <strong className="text-ink-2 font-medium">ResNet50 (v1) only:</strong> Compares v1 ResNet50 against the calibrated GLCM + XGBoost baseline.
+                          <strong className="text-ink-2 font-medium">ResNet50 (v1) vs GLCM:</strong> Compares v1 ResNet50 against the calibrated 58-feature GLCM + XGBoost baseline.
                         </span>
-                        <span className="num text-muted">58 angle-free classical features</span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <label htmlFor="compare-angle-input" className="text-muted">
+                            Diagnostic θ:
+                          </label>
+                          <input
+                            id="compare-angle-input"
+                            type="number"
+                            min="15"
+                            max="60"
+                            step="0.1"
+                            value={compareAngleDraft}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              setCompareAngleDraft(raw);
+                              const parsed = Number(raw);
+                              if (raw !== '' && Number.isFinite(parsed) && parsed >= 15 && parsed <= 60) {
+                                updateChipAngle(parsed);
+                              }
+                            }}
+                            className="w-20 px-2 py-1 rounded bg-paper-2 border border-rule text-ink num text-xs"
+                          />
+                          {chip?.inc_angle == null && (
+                            <span className="text-[11px] text-muted">(default 39.5°)</span>
+                          )}
+                        </div>
                       </div>
                       {compareResult ? (
                         <ModelComparisonPanel
                           data={compareResult}
-                          onClose={() => handleRunComparison()}
+                          loading={compareLoading}
+                          onClose={() => handleRunComparison(getValidCompareAngle())}
                         />
                       ) : (
                         <div className="py-8 text-center space-y-3">
@@ -607,10 +681,11 @@ export default function AnalysisPage() {
                           </div>
                           <button
                             type="button"
-                            onClick={handleRunComparison}
+                            disabled={compareLoading || fullPipelineLoading || loading}
+                            onClick={() => handleRunComparison(getValidCompareAngle())}
                             className="btn-primary text-xs whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-cool active:translate-y-px disabled:opacity-45"
                           >
-                            Compare models
+                            {compareLoading ? 'Comparing models…' : 'Compare models'}
                           </button>
                         </div>
                       )}

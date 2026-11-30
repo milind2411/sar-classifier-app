@@ -241,7 +241,7 @@ function RadarTelemetryCard({ telemetry }) {
   );
 }
 
-export default function ModelComparisonPanel({ data, onClose }) {
+export default function ModelComparisonPanel({ data, onClose, loading = false }) {
   const shouldReduceMotion = useReducedMotion();
   if (!data) return null;
 
@@ -262,10 +262,11 @@ export default function ModelComparisonPanel({ data, onClose }) {
         {onClose && (
           <button
             type="button"
+            disabled={loading}
             onClick={onClose}
             className="btn-quiet text-xs px-2.5 py-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cool active:translate-y-px disabled:opacity-45"
           >
-            Refresh
+            {loading ? 'Comparing…' : 'Refresh'}
           </button>
         )}
       </div>

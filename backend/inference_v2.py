@@ -25,7 +25,7 @@ from typing import Dict, List, Optional
 import numpy as np
 import onnxruntime as ort
 
-from ort_utils import create_ort_session, get_tta_batch_size, run_session_microbatched
+from ort_utils import create_ort_session, get_tta_batch_size, release_memory, run_session_microbatched
 from preprocessing.preprocessing_v2 import process_chip_v2
 
 MODELS_DIR = Path(__file__).parent / "models"
@@ -80,6 +80,16 @@ class SARClassifierV2:
                     # Publish _config before _sessions so fast-path callers never read None _config
                     cls._config = config
                     cls._sessions = sessions
+
+    @classmethod
+    def unload_sessions(cls) -> None:
+        """Drop cached v2 ONNX Runtime sessions and return freed memory to the OS."""
+        with cls._lock:
+            if cls._sessions is not None:
+                cls._sessions.clear()
+                cls._sessions = None
+            cls._config = None
+        release_memory()
 
     @classmethod
     def predict(cls, band_1: List[float], band_2: List[float], inc_angle: Optional[float] = None) -> dict:

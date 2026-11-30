@@ -24,6 +24,7 @@ from inference import SARClassifier, DEFAULT_SWEEP_ANGLES
 from inference_v2 import SARClassifierV2
 from inference_v3 import SARClassifierV3
 from gradcam import GradCamService
+from ort_utils import get_model_swap_lock, is_low_memory_mode
 from xgb_inference import XGBoostBaselineClassifier
 from preprocessing.radar_telemetry import extract_radar_quality_telemetry
 from history import (
@@ -84,22 +85,41 @@ def _format_ensemble_fields(version: str, out: dict) -> dict:
     return fields
 
 
+def _unload_other_engines_for(target_model: str) -> None:
+    """Under LOW_MEMORY_MODE=1, release competing heavy ONNX sessions before loading another engine."""
+    if not is_low_memory_mode():
+        return
+    if target_model == "v1":
+        SARClassifierV3.unload_sessions()
+        SARClassifierV2.unload_sessions()
+    elif target_model == "v2":
+        SARClassifier.unload_sessions()
+        SARClassifierV3.unload_sessions()
+    elif target_model == "v3-lite":
+        SARClassifier.unload_sessions()
+        SARClassifierV2.unload_sessions()
+    elif target_model == "v3":
+        SARClassifier.unload_sessions()
+
+
 def _classify(model: str, band_1, band_2, inc_angle):
     """Run the chosen model. Returns (fields for PredictionOutput, model name for the history table).
     v1 uses image + inc_angle; v2, v3, and v3-lite ignore inc_angle."""
-    if model == "v3":
-        return _format_ensemble_fields("v3", SARClassifierV3.predict(band_1, band_2, inc_angle)), V3_NAME
-    if model == "v3-lite":
-        return _format_ensemble_fields("v3-lite", SARClassifierV3.predict_lite(band_1, band_2, inc_angle)), V3_LITE_NAME
-    if model == "v2":
-        return _format_ensemble_fields("v2", SARClassifierV2.predict(band_1, band_2, inc_angle)), V2_NAME
-    if inc_angle is None:
+    if model == "v1" and inc_angle is None:
         raise HTTPException(
             status_code=400,
             detail="inc_angle is required when model='v1' (use v2, v3, or v3-lite for angle-free inference)",
         )
-    prob, predicted_class, confidence = SARClassifier.predict(band_1, band_2, inc_angle)
-    return {"probability_iceberg": prob, "predicted_class": predicted_class, "confidence": confidence}, V1_NAME
+    with get_model_swap_lock():
+        _unload_other_engines_for(model)
+        if model == "v3":
+            return _format_ensemble_fields("v3", SARClassifierV3.predict(band_1, band_2, inc_angle)), V3_NAME
+        if model == "v3-lite":
+            return _format_ensemble_fields("v3-lite", SARClassifierV3.predict_lite(band_1, band_2, inc_angle)), V3_LITE_NAME
+        if model == "v2":
+            return _format_ensemble_fields("v2", SARClassifierV2.predict(band_1, band_2, inc_angle)), V2_NAME
+        prob, predicted_class, confidence = SARClassifier.predict(band_1, band_2, inc_angle)
+        return {"probability_iceberg": prob, "predicted_class": predicted_class, "confidence": confidence}, V1_NAME
 
 
 def _classify_or_http_error(model: str, band_1, band_2, inc_angle, context: str, idx: Optional[int] = None):
@@ -155,25 +175,27 @@ def predict(chip: ChipInput, model: Optional[ModelChoice] = None, include_explai
         "Single chip prediction requested (model=%s, inc_angle=%s, explain=%s)",
         selected_model, angle_str, include_explain,
     )
-    fields, model_used = _classify_or_http_error(
-        selected_model, chip.band_1, chip.band_2, chip.inc_angle, context="Prediction"
-    )
-    prob, predicted_class, confidence = fields["probability_iceberg"], fields["predicted_class"], fields["confidence"]
+    with get_model_swap_lock():
+        fields, model_used = _classify_or_http_error(
+            selected_model, chip.band_1, chip.band_2, chip.inc_angle, context="Prediction"
+        )
+        prob, predicted_class, confidence = fields["probability_iceberg"], fields["predicted_class"], fields["confidence"]
 
-    explain_obj = None
-    if include_explain:
-        try:
-            explain_payload = ExplainV3Service.explain(chip.band_1, chip.band_2)
-            explain_obj = ExplainV3Output(
-                **explain_payload,
-                model_version=selected_model if selected_model in ("v3", "v3-lite") else "v3",
-            )
-        except FileNotFoundError as e:
-            logger.error("Explainability attachment failed - artifact missing: %s", e)
-            raise HTTPException(status_code=503, detail="v3 explainability artifacts not found; see README for setup")
-        except Exception as e:
-            logger.warning("Explainability calculation failed: %s", e)
-            raise HTTPException(status_code=400, detail=f"Explainability failed: {e}")
+        explain_obj = None
+        if include_explain:
+            try:
+                _unload_other_engines_for("v3-lite" if selected_model == "v3-lite" else "v3")
+                explain_payload = ExplainV3Service.explain(chip.band_1, chip.band_2)
+                explain_obj = ExplainV3Output(
+                    **explain_payload,
+                    model_version=selected_model if selected_model in ("v3", "v3-lite") else "v3",
+                )
+            except FileNotFoundError as e:
+                logger.error("Explainability attachment failed - artifact missing: %s", e)
+                raise HTTPException(status_code=503, detail="v3 explainability artifacts not found; see README for setup")
+            except Exception as e:
+                logger.warning("Explainability calculation failed: %s", e)
+                raise HTTPException(status_code=400, detail=f"Explainability failed: {e}")
 
     telemetry_obj = _extract_telemetry_obj(chip.band_1, chip.band_2)
 
@@ -480,14 +502,21 @@ def angle_sweep(payload: AngleSweepInput):
     """
     num_angles = len(payload.angles) if payload.angles else len(DEFAULT_SWEEP_ANGLES)
     logger.info("Angle sweep requested for %d angles", num_angles)
-    try:
-        points = SARClassifier.angle_sweep(payload.band_1, payload.band_2, payload.angles)
-    except FileNotFoundError as e:
-        logger.error("Angle sweep failed - model missing: %s", e)
-        raise HTTPException(status_code=503, detail="Model file not found; see README for setup")
-    except Exception as e:
-        logger.warning("Angle sweep failed: %s", e)
-        raise HTTPException(status_code=400, detail=f"Angle sweep failed: {e}")
+    with get_model_swap_lock():
+        low_mem = is_low_memory_mode()
+        if low_mem:
+            _unload_other_engines_for("v1")
+        try:
+            points = SARClassifier.angle_sweep(payload.band_1, payload.band_2, payload.angles)
+        except FileNotFoundError as e:
+            logger.error("Angle sweep failed - model missing: %s", e)
+            raise HTTPException(status_code=503, detail="Model file not found; see README for setup")
+        except Exception as e:
+            logger.warning("Angle sweep failed: %s", e)
+            raise HTTPException(status_code=400, detail=f"Angle sweep failed: {e}")
+        finally:
+            if low_mem:
+                SARClassifier.unload_sessions()
 
     logger.info("Angle sweep completed successfully (%d points evaluated)", len(points))
     return AngleSweepOutput(
@@ -504,17 +533,19 @@ def explain_v3(chip: ChipInput, model: Optional[Literal["v3", "v3-lite"]] = None
     """
     target_version = model or ("v3" if SARClassifierV3.is_available() else "v3-lite")
     logger.info("Native v3 explanation requested (model=%s)", target_version)
-    try:
-        payload = ExplainV3Service.explain(chip.band_1, chip.band_2)
-    except FileNotFoundError as e:
-        logger.error("v3 explainability failed - artifact missing: %s", e)
-        raise HTTPException(
-            status_code=503,
-            detail="v3 explainability artifacts not found; see README for setup",
-        )
-    except Exception as e:
-        logger.warning("v3 explainability calculation failed: %s", e)
-        raise HTTPException(status_code=400, detail=f"v3 explainability failed: {e}")
+    with get_model_swap_lock():
+        _unload_other_engines_for(target_version)
+        try:
+            payload = ExplainV3Service.explain(chip.band_1, chip.band_2)
+        except FileNotFoundError as e:
+            logger.error("v3 explainability failed - artifact missing: %s", e)
+            raise HTTPException(
+                status_code=503,
+                detail="v3 explainability artifacts not found; see README for setup",
+            )
+        except Exception as e:
+            logger.warning("v3 explainability calculation failed: %s", e)
+            raise HTTPException(status_code=400, detail=f"v3 explainability failed: {e}")
 
     return ExplainV3Output(**payload, model_version=target_version)
 
@@ -575,31 +606,38 @@ def compare_models(request: Request, response: Response, chip: ChipInput):
             detail="inc_angle is required for ResNet50 (v1) model comparison",
         )
     logger.info("Multi-model comparison requested (inc_angle=%.2f°)", chip.inc_angle)
-    # 1. ResNet50 Inference
-    try:
-        t0_resnet = time.perf_counter()
-        resnet_prob, resnet_class, resnet_conf = SARClassifier.predict(
-            chip.band_1, chip.band_2, chip.inc_angle
-        )
-        resnet_latency_ms = (time.perf_counter() - t0_resnet) * 1000.0
-    except FileNotFoundError as e:
-        logger.error("Model comparison failed - ResNet model missing: %s", e)
-        raise HTTPException(status_code=503, detail="Model file not found; see README for setup")
-    except Exception as e:
-        logger.warning("Model comparison failed - ResNet inference error: %s", e)
-        raise HTTPException(status_code=400, detail=f"ResNet prediction failed: {e}")
+    with get_model_swap_lock():
+        low_mem = is_low_memory_mode()
+        if low_mem:
+            _unload_other_engines_for("v1")
+        # 1. ResNet50 Inference (strictly sequential; unloaded before next model in LOW_MEMORY_MODE=1)
+        try:
+            t0_resnet = time.perf_counter()
+            resnet_prob, resnet_class, resnet_conf = SARClassifier.predict(
+                chip.band_1, chip.band_2, chip.inc_angle
+            )
+            resnet_latency_ms = (time.perf_counter() - t0_resnet) * 1000.0
+        except FileNotFoundError as e:
+            logger.error("Model comparison failed - ResNet model missing: %s", e)
+            raise HTTPException(status_code=503, detail="Model file not found; see README for setup")
+        except Exception as e:
+            logger.warning("Model comparison failed - ResNet inference error: %s", e)
+            raise HTTPException(status_code=400, detail=f"ResNet prediction failed: {e}")
+        finally:
+            if low_mem:
+                SARClassifier.unload_sessions()
 
-    # 2. XGBoost Baseline Inference
-    try:
-        xgb_prob, xgb_class, xgb_conf, xgb_latency_ms, feats = XGBoostBaselineClassifier.predict(
-            chip.band_1, chip.band_2, chip.inc_angle
-        )
-    except FileNotFoundError as e:
-        logger.error("Model comparison failed - XGBoost baseline missing: %s", e)
-        raise HTTPException(status_code=503, detail="Model file not found; see README for setup")
-    except Exception as e:
-        logger.warning("Model comparison failed - XGBoost inference error: %s", e)
-        raise HTTPException(status_code=400, detail=f"XGBoost prediction failed: {e}")
+        # 2. XGBoost Baseline Inference (strictly sequential after ResNet50 session release)
+        try:
+            xgb_prob, xgb_class, xgb_conf, xgb_latency_ms, feats = XGBoostBaselineClassifier.predict(
+                chip.band_1, chip.band_2, chip.inc_angle
+            )
+        except FileNotFoundError as e:
+            logger.error("Model comparison failed - XGBoost baseline missing: %s", e)
+            raise HTTPException(status_code=503, detail="Model file not found; see README for setup")
+        except Exception as e:
+            logger.warning("Model comparison failed - XGBoost inference error: %s", e)
+            raise HTTPException(status_code=400, detail=f"XGBoost prediction failed: {e}")
 
     # 3. Model Consensus Calculation
     agreement = (resnet_class == xgb_class)

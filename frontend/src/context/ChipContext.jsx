@@ -91,6 +91,7 @@ export function ChipProvider({ children }) {
   const [gradcamLoading, setGradcamLoading] = useState(false);
   const [explainV3Loading, setExplainV3Loading] = useState(false);
   const [sweepLoading, setSweepLoading] = useState(false);
+  const [compareLoading, setCompareLoading] = useState(false);
   const [fullPipelineLoading, setFullPipelineLoading] = useState(false);
   const [reviewSaving, setReviewSaving] = useState(false);
   const [error, setError] = useState(null);
@@ -287,19 +288,24 @@ export function ChipProvider({ children }) {
   }, [chip, modelMode, selectedModel, markBackendOnline]);
 
   // ── Run Dual-Model Comparison directly ──
-  const handleRunComparison = useCallback(async () => {
+  const handleRunComparison = useCallback(async (angleOverride = null) => {
     if (!chip) return;
-    setLoading(true);
+    setCompareLoading(true);
     setError(null);
     try {
-      const diagAngle = chip.inc_angle ?? 39.5;
+      const parsedOverride =
+        angleOverride != null && angleOverride !== '' && Number.isFinite(Number(angleOverride))
+          ? Number(angleOverride)
+          : null;
+      const diagAngle = parsedOverride ?? chip.inc_angle ?? 39.5;
       const compRes = await compare(chip.band_1, chip.band_2, diagAngle);
       setCompareResult(compRes);
-      setResult({
+      setResult((prev) => prev || {
         probability_iceberg: compRes.resnet.probability_iceberg,
         predicted_class: compRes.resnet.predicted_class,
         confidence: compRes.resnet.confidence,
         telemetry: compRes.telemetry,
+        model_version: 'v1',
       });
       markBackendOnline();
     } catch (err) {
@@ -308,7 +314,7 @@ export function ChipProvider({ children }) {
       setIsColdStart(coldErr);
       setError(`Comparison failed: ${err.message}`);
     } finally {
-      setLoading(false);
+      setCompareLoading(false);
     }
   }, [chip, markBackendOnline]);
 
@@ -408,47 +414,59 @@ export function ChipProvider({ children }) {
     }
   }, [chip, markBackendOnline]);
 
-  // ── Unified Comprehensive Full Analysis Pipeline ──
+  // ── Unified Comprehensive Full Analysis Pipeline (strictly sequential for 512 MB hosting) ──
   const handleExecuteFullPipeline = useCallback(async () => {
     if (!chip) return;
     const runLegacyGradcam = gradcamAvailable !== false;
     setFullPipelineLoading(true);
-    setLoading(true);
-    setExplainV3Loading(true);
-    setSweepLoading(true);
-    setGradcamLoading(runLegacyGradcam);
     setError(null);
     try {
       const diagAngle = chip.inc_angle ?? 39.5;
       const explainModel = selectedModel === 'v3-lite' ? 'v3-lite' : 'v3';
-      const compPromise = compare(chip.band_1, chip.band_2, diagAngle);
-      const sweepPromise = angleSweep(chip.band_1, chip.band_2);
-      const explainV3Promise = explainV3(chip.band_1, chip.band_2, explainModel);
-      const gradcamPromise = runLegacyGradcam
-        ? gradcam(chip.band_1, chip.band_2, diagAngle).catch((err) => {
-          if (err?.isFeatureUnavailable || err?.status === 503) {
-            setGradcamAvailable(false);
-            setGradcamUnavailableReason(err.message);
-            return null;
-          }
-          throw err;
-        })
-        : Promise.resolve(null);
-      const predictPromise = predict(chip.band_1, chip.band_2, chip.inc_angle, selectedModel);
 
-      const [compRes, sweepRes, explainV3Res, gradcamRes, predRes] = await Promise.all([
-        compPromise,
-        sweepPromise,
-        explainV3Promise,
-        gradcamPromise,
-        predictPromise,
-      ]);
-
-      setCompareResult(compRes);
+      // 1. Primary classification (runs first so v3-lite/v3 stays resident for explain-v3)
+      setLoading(true);
+      const predRes = await predict(chip.band_1, chip.band_2, chip.inc_angle, selectedModel);
       setResult(predRes);
-      setSweepData(sweepRes.points);
+      setLoading(false);
+      markBackendOnline();
+
+      // 2. Native v3 Explainability (reuses loaded ConvNeXt + XGBoost sessions)
+      setExplainV3Loading(true);
+      const explainV3Res = await explainV3(chip.band_1, chip.band_2, explainModel);
       setExplainV3Data(explainV3Res);
-      if (gradcamRes) setGradcamData(gradcamRes);
+      setExplainV3Loading(false);
+
+      // 3. Incidence angle sweep (backend swaps to v1 ResNet50 sequentially at batch_size=1, then unloads v1)
+      setSweepLoading(true);
+      const sweepRes = await angleSweep(chip.band_1, chip.band_2);
+      setSweepData(sweepRes.points);
+      setSweepLoading(false);
+
+      // 4. Compare models (backend runs ResNet50, unloads v1, then runs XGBoost sequentially)
+      setCompareLoading(true);
+      const compRes = await compare(chip.band_1, chip.band_2, diagAngle);
+      setCompareResult(compRes);
+      setCompareLoading(false);
+
+      // 5. Optional legacy TensorFlow Grad-CAM (skipped when disabled)
+      if (runLegacyGradcam) {
+        setGradcamLoading(true);
+        try {
+          const gradcamRes = await gradcam(chip.band_1, chip.band_2, diagAngle);
+          setGradcamData(gradcamRes);
+        } catch (gcErr) {
+          if (gcErr?.isFeatureUnavailable || gcErr?.status === 503) {
+            setGradcamAvailable(false);
+            setGradcamUnavailableReason(gcErr.message);
+          } else {
+            throw gcErr;
+          }
+        } finally {
+          setGradcamLoading(false);
+        }
+      }
+
       markBackendOnline();
     } catch (err) {
       const coldErr = Boolean(err?.isColdStart);
@@ -460,6 +478,7 @@ export function ChipProvider({ children }) {
       setLoading(false);
       setExplainV3Loading(false);
       setSweepLoading(false);
+      setCompareLoading(false);
       setGradcamLoading(false);
     }
   }, [chip, selectedModel, gradcamAvailable, markBackendOnline]);
@@ -640,6 +659,7 @@ END OF REPORT — SAR-VISION ATR ANALYSIS
     gradcamLoading,
     explainV3Loading,
     sweepLoading,
+    compareLoading,
     fullPipelineLoading,
     reviewSaving,
     error,

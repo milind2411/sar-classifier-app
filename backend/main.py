@@ -36,6 +36,7 @@ from inference import SARClassifier
 from inference_v2 import SARClassifierV2
 from inference_v3 import SARClassifierV3
 from limiter import limiter
+from ort_utils import get_model_swap_lock, is_low_memory_mode, release_memory
 from schemas import HealthResponse
 
 # Initialize structured logging to stdout
@@ -80,10 +81,22 @@ def _prewarm_v3():
 
 def _prewarm_models():
     """Serialize ONNX and TensorFlow pre-warming to prevent concurrent startup memory spikes."""
-    _prewarm_v2()
-    _prewarm_v3()
-    _prewarm_gradcam()
-    gc.collect()
+    with get_model_swap_lock():
+        if is_low_memory_mode():
+            try:
+                SARClassifierV3.load(lite=True)
+                logger.info("[v3-lite] ensemble loaded (low-memory startup)")
+            except FileNotFoundError:
+                logger.info("v3-lite ensemble disabled: model files not found")
+            except Exception as e:
+                logger.error("[v3-lite] loading failed: %s", e, exc_info=True)
+            release_memory()
+            return
+        _prewarm_v2()
+        _prewarm_v3()
+        _prewarm_gradcam()
+        gc.collect()
+        release_memory()
 
 
 @asynccontextmanager
