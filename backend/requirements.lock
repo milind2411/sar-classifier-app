@@ -62,7 +62,7 @@ slowapi==0.1.10
 starlette==1.8.0
 tensorflow_cpu==2.21.0
 termcolor==3.3.0
-tifffile==2026.11.26
+tifffile==2026.3.3
 typing-inspection==0.4.4
 typing_extensions==4.16.0
 urllib3==2.8.0
