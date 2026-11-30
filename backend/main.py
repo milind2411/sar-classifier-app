@@ -8,6 +8,7 @@ Then visit http://localhost:8000/docs for interactive API docs.
 """
 
 import asyncio
+import gc
 import os
 import sys
 from contextlib import asynccontextmanager
@@ -82,6 +83,7 @@ def _prewarm_models():
     _prewarm_v2()
     _prewarm_v3()
     _prewarm_gradcam()
+    gc.collect()
 
 
 @asynccontextmanager

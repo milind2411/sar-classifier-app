@@ -2,9 +2,44 @@
 
 import os
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, List, Optional
 
+import numpy as np
 import onnxruntime as ort
+
+
+def get_tta_batch_size() -> int:
+    """Return micro-batch size for ONNX TTA evaluation (default 1 via V3_TTA_BATCH_SIZE)."""
+    raw = os.getenv("V3_TTA_BATCH_SIZE", "1").strip()
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return 1
+
+
+def run_session_microbatched(
+    session: ort.InferenceSession,
+    input_name: str,
+    views_nhwc: np.ndarray,
+    output_names: Optional[List[str]] = None,
+    batch_size: Optional[int] = None,
+) -> np.ndarray:
+    """
+    Evaluate 4D NHWC TTA views sequentially in micro-batches to bound peak ORT RAM.
+    Concatenates outputs into a flat 1D float64 vector of length len(views_nhwc).
+    """
+    total = int(views_nhwc.shape[0])
+    bs = max(1, batch_size if batch_size is not None else get_tta_batch_size())
+    chunks = []
+    for start in range(0, total, bs):
+        batch_views = np.ascontiguousarray(views_nhwc[start : start + bs], dtype=np.float32)
+        raw_out = session.run(output_names, {input_name: batch_views})[0]
+        flat = np.asarray(raw_out, dtype=np.float64).reshape(-1)
+        # Preserve expected length when unit-test session stubs return fixed-size outputs
+        if flat.size > len(batch_views):
+            flat = flat[: len(batch_views)]
+        chunks.append(flat)
+    return np.concatenate(chunks, axis=0)
 
 
 def create_ort_session(

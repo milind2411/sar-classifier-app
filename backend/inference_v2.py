@@ -16,6 +16,7 @@ Statoil/C-CORE chips. It describes accuracy on the chips this system accepts, NO
 The incidence angle is ignored by v2 (the models are image-only); the v1 angle sweep does not apply.
 """
 
+import gc
 import json
 from pathlib import Path
 import threading
@@ -24,7 +25,7 @@ from typing import Dict, List, Optional
 import numpy as np
 import onnxruntime as ort
 
-from ort_utils import create_ort_session
+from ort_utils import create_ort_session, get_tta_batch_size, run_session_microbatched
 from preprocessing.preprocessing_v2 import process_chip_v2
 
 MODELS_DIR = Path(__file__).parent / "models"
@@ -85,18 +86,25 @@ class SARClassifierV2:
         """inc_angle is accepted for API compatibility and ignored."""
         cls.load()
         views = process_chip_v2(band_1, band_2)                       # (8, 75, 75, 3)
+        batch_size = get_tta_batch_size()
         per_model, logits = {}, []
-        for name, session in cls._sessions.items():
-            input_name = session.get_inputs()[0].name                       # robust to converter naming
-            probs = np.asarray(session.run(None, {input_name: views})[0], dtype=np.float64).reshape(-1)   # (8,)
-            p_tta = float(np.clip(probs.mean(), CLIP, 1 - CLIP))
-            p_cal = float(_sigmoid(_logit(p_tta) / cls._config["temperatures"][name]))
-            per_model[name] = {
-                "probability_iceberg": p_cal,
-                "raw_tta_probability": p_tta,
-                "orientation_spread": float(probs.std()),             # experimental, not validated as an uncertainty signal
-            }
-            logits.append(float(_logit(p_cal)))
+        try:
+            for name, session in cls._sessions.items():
+                input_name = session.get_inputs()[0].name                   # robust to converter naming
+                probs = run_session_microbatched(
+                    session, input_name, views, output_names=None, batch_size=batch_size
+                )                                                           # (8,)
+                p_tta = float(np.clip(probs.mean(), CLIP, 1 - CLIP))
+                p_cal = float(_sigmoid(_logit(p_tta) / cls._config["temperatures"][name]))
+                per_model[name] = {
+                    "probability_iceberg": p_cal,
+                    "raw_tta_probability": p_tta,
+                    "orientation_spread": float(probs.std()),         # experimental, not validated as an uncertainty signal
+                }
+                logits.append(float(_logit(p_cal)))
+        finally:
+            views = None
+            gc.collect()
         prob = float(np.clip(_sigmoid(np.mean(logits)), CLIP, 1 - CLIP))
         predicted_class = "iceberg" if prob >= 0.5 else "ship"
         confidence = max(prob, 1.0 - prob)

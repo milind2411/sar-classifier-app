@@ -1,5 +1,4 @@
 import { useState, useEffect, useMemo } from 'react';
-import { useSearchParams } from 'react-router-dom';
 import Dropzone from '../components/Dropzone';
 import ChipCanvas from '../components/ChipCanvas';
 import ResultsPanel from '../components/ResultsPanel';
@@ -17,13 +16,13 @@ export default function AnalysisPage() {
   useDocumentTitle('Analysis | SAR Classifier');
   const [reportOpen, setReportOpen] = useState(false);
   const [activeTab, setActiveTab] = useState('explain_v3'); // 'explain_v3' | 'gradcam' | 'sweep' | 'compare' | 'telemetry'
-  const [searchParams] = useSearchParams();
 
   const {
     chip,
     loadChip,
     result,
     loading,
+    error,
     backendOnline,
     isColdStart,
     compareResult,
@@ -62,19 +61,12 @@ export default function AnalysisPage() {
     setAngleDraft(chip?.inc_angle != null ? String(chip.inc_angle) : '');
   }, [chip?.inc_angle]);
 
-  // Trigger automatic classification if query param ?classify=1 is present
+  // Automatically trigger classification once when a chip is loaded (never auto-loop on error)
   useEffect(() => {
-    if (searchParams.get('classify') === '1' && chip && !result && !loading) {
+    if (chip && !result && !loading && !error) {
       handleClassify();
     }
-  }, [searchParams, chip, result, loading, handleClassify]);
-
-  // Automatically trigger classification when a chip is loaded if no result yet
-  useEffect(() => {
-    if (chip && !result && !loading) {
-      handleClassify();
-    }
-  }, [chip, result, loading, handleClassify]);
+  }, [chip, result, loading, error, handleClassify]);
 
   // Instant real-time backscatter statistics
   const chipStats = useMemo(() => {
@@ -221,7 +213,7 @@ export default function AnalysisPage() {
           {chip && !loading && (
             <button
               type="button"
-              onClick={handleClassify}
+              onClick={() => handleClassify()}
               className="btn-quiet min-h-[30px] px-3 text-xs shrink-0"
             >
               Retry
@@ -255,7 +247,7 @@ export default function AnalysisPage() {
                   <code className="font-mono text-cool">band_2</code>: 5,625 floats (75 × 75 HV polarization in dB)
                 </div>
                 <div>
-                  <code className="font-mono text-cool">inc_angle</code>: optional for v3/v2 (15° to 60° required for v1 diagnostic)
+                  <code className="font-mono text-cool">inc_angle</code>: optional for v3-lite/v3/v2 (15° to 60° required for v1 diagnostic)
                 </div>
               </div>
             </div>

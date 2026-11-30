@@ -16,6 +16,7 @@ Level-2 stacking (`stack_mode == "logit_stack_l2"`):
 """
 
 from concurrent.futures import ThreadPoolExecutor
+import gc
 import json
 import os
 from pathlib import Path
@@ -29,7 +30,7 @@ import xgboost as xgb
 import inference_v2
 from conformal import compute_conformal_prediction_set
 from inference_v2 import CLIP, SARClassifierV2, _logit, _sigmoid
-from ort_utils import create_ort_session
+from ort_utils import create_ort_session, get_tta_batch_size, run_session_microbatched
 from preprocessing.feature_extraction import extract_features_dict
 from preprocessing.preprocessing_v2 import CHIP_SIZE, process_chip_v2, tta_views
 import xgb_inference
@@ -301,16 +302,21 @@ class SARClassifierV3:
     def _run_logit_onnx_group(
         cls, sessions: List[ort.InferenceSession], views_nhwc: np.ndarray
     ) -> tuple[float, float]:
-        """Run 8-view NHWC batch through 1+ ONNX logit sessions; return (mean_logit, view_prob_std)."""
+        """Run 8-view NHWC TTA through 1+ ONNX logit sessions in micro-batches; return (mean_logit, view_prob_std)."""
+        batch_size = get_tta_batch_size()
         fold_logits = []
         all_view_probs = []
         for sess in sessions:
             input_name = sess.get_inputs()[0].name
             outputs_meta = sess.get_outputs() if hasattr(sess, "get_outputs") else None
             output_names = [outputs_meta[0].name] if outputs_meta else None
-            view_logits = np.asarray(
-                sess.run(output_names, {input_name: views_nhwc})[0], dtype=np.float64
-            ).reshape(-1)
+            view_logits = run_session_microbatched(
+                sess,
+                input_name,
+                views_nhwc,
+                output_names=output_names,
+                batch_size=batch_size,
+            )
             fold_logits.append(float(view_logits.mean()))
             all_view_probs.append(_sigmoid(view_logits))
         return float(np.mean(fold_logits)), float(np.concatenate(all_view_probs).std())
@@ -319,11 +325,15 @@ class SARClassifierV3:
     def _run_v2_prob_onnx(
         cls, session: ort.InferenceSession, lee7_views: np.ndarray, v2_temp: float
     ) -> tuple[float, float]:
-        """Run 8-view Lee7 batch through a v2 probability ONNX session; return (z_v2_cal, view_prob_std)."""
+        """Run 8-view Lee7 TTA through a v2 probability ONNX session in micro-batches; return (z_v2_cal, view_prob_std)."""
         input_name = session.get_inputs()[0].name
-        probs = np.asarray(
-            session.run(None, {input_name: lee7_views})[0], dtype=np.float64
-        ).reshape(-1)
+        probs = run_session_microbatched(
+            session,
+            input_name,
+            lee7_views,
+            output_names=None,
+            batch_size=get_tta_batch_size(),
+        )
         p_tta = float(np.clip(probs.mean(), CLIP, 1.0 - CLIP))
         z_cal = float(_logit(p_tta) / float(v2_temp))
         return z_cal, float(probs.std())
@@ -378,56 +388,78 @@ class SARClassifierV3:
         )
 
         with _get_inference_semaphore():
-            raw_views = tta_views(build_raw_mean_composite(band_1, band_2))
-            hybrid_views = tta_views(build_hybrid_power_composite(band_1, band_2))
-            lee7_views = None if is_lite else process_chip_v2(band_1, band_2)
+            raw_views = None
+            hybrid_views = None
+            lee7_views = None
+            try:
+                if parallel_enabled:
+                    raw_views = tta_views(build_raw_mean_composite(band_1, band_2))
+                    hybrid_views = tta_views(build_hybrid_power_composite(band_1, band_2))
+                    lee7_views = None if is_lite else process_chip_v2(band_1, band_2)
 
-            if parallel_enabled:
-                executor = _get_parallel_executor()
-                futures = {
-                    "small_cnn_raw": executor.submit(
-                        cls._run_logit_onnx_group, sessions["small_cnn_raw"], raw_views
-                    ),
-                    "convnext_tiny": executor.submit(
-                        cls._run_logit_onnx_group, sessions["convnext_tiny"], raw_views
-                    ),
-                    "densenet121_crop45": executor.submit(
-                        cls._run_logit_onnx_group, sessions["densenet121_crop45"], hybrid_views
-                    ),
-                    "xgb_angle_free": executor.submit(
-                        lambda: (cls._predict_xgb_margin(band_1, band_2), 0.0)
-                    ),
-                }
-                if not is_lite:
-                    futures["v2_effv2s_lee"] = executor.submit(
-                        cls._run_v2_prob_onnx,
-                        sessions["v2_effv2s_lee"][0],
-                        lee7_views,
-                        v2_temps.get("effv2s", 0.8143),
+                    executor = _get_parallel_executor()
+                    futures = {
+                        "small_cnn_raw": executor.submit(
+                            cls._run_logit_onnx_group, sessions["small_cnn_raw"], raw_views
+                        ),
+                        "convnext_tiny": executor.submit(
+                            cls._run_logit_onnx_group, sessions["convnext_tiny"], raw_views
+                        ),
+                        "densenet121_crop45": executor.submit(
+                            cls._run_logit_onnx_group, sessions["densenet121_crop45"], hybrid_views
+                        ),
+                        "xgb_angle_free": executor.submit(
+                            lambda: (cls._predict_xgb_margin(band_1, band_2), 0.0)
+                        ),
+                    }
+                    if not is_lite:
+                        futures["v2_effv2s_lee"] = executor.submit(
+                            cls._run_v2_prob_onnx,
+                            sessions["v2_effv2s_lee"][0],
+                            lee7_views,
+                            v2_temps.get("effv2s", 0.8143),
+                        )
+                        futures["v2_small_cnn_lee"] = executor.submit(
+                            cls._run_v2_prob_onnx,
+                            sessions["v2_small_cnn_lee"][0],
+                            lee7_views,
+                            v2_temps.get("small_cnn", 0.8317),
+                        )
+                    level1_raw: Dict[str, tuple[float, float]] = {
+                        name: fut.result() for name, fut in futures.items()
+                    }
+                else:
+                    raw_views = tta_views(build_raw_mean_composite(band_1, band_2))
+                    level1_raw = {
+                        "small_cnn_raw": cls._run_logit_onnx_group(sessions["small_cnn_raw"], raw_views),
+                        "convnext_tiny": cls._run_logit_onnx_group(sessions["convnext_tiny"], raw_views),
+                    }
+                    del raw_views
+                    raw_views = None
+
+                    hybrid_views = tta_views(build_hybrid_power_composite(band_1, band_2))
+                    level1_raw["densenet121_crop45"] = cls._run_logit_onnx_group(
+                        sessions["densenet121_crop45"], hybrid_views
                     )
-                    futures["v2_small_cnn_lee"] = executor.submit(
-                        cls._run_v2_prob_onnx,
-                        sessions["v2_small_cnn_lee"][0],
-                        lee7_views,
-                        v2_temps.get("small_cnn", 0.8317),
-                    )
-                level1_raw: Dict[str, tuple[float, float]] = {
-                    name: fut.result() for name, fut in futures.items()
-                }
-            else:
-                level1_raw = {
-                    "small_cnn_raw": cls._run_logit_onnx_group(sessions["small_cnn_raw"], raw_views),
-                    "convnext_tiny": cls._run_logit_onnx_group(sessions["convnext_tiny"], raw_views),
-                    "densenet121_crop45": cls._run_logit_onnx_group(sessions["densenet121_crop45"], hybrid_views),
-                    "xgb_angle_free": (cls._predict_xgb_margin(band_1, band_2), 0.0),
-                }
-                if not is_lite:
-                    level1_raw["v2_effv2s_lee"] = cls._run_v2_prob_onnx(
-                        sessions["v2_effv2s_lee"][0], lee7_views, v2_temps.get("effv2s", 0.8143)
-                    )
-                    level1_raw["v2_small_cnn_lee"] = cls._run_v2_prob_onnx(
-                        sessions["v2_small_cnn_lee"][0], lee7_views, v2_temps.get("small_cnn", 0.8317)
-                    )
+                    del hybrid_views
+                    hybrid_views = None
+
+                    level1_raw["xgb_angle_free"] = (cls._predict_xgb_margin(band_1, band_2), 0.0)
+                    if not is_lite:
+                        lee7_views = process_chip_v2(band_1, band_2)
+                        level1_raw["v2_effv2s_lee"] = cls._run_v2_prob_onnx(
+                            sessions["v2_effv2s_lee"][0], lee7_views, v2_temps.get("effv2s", 0.8143)
+                        )
+                        level1_raw["v2_small_cnn_lee"] = cls._run_v2_prob_onnx(
+                            sessions["v2_small_cnn_lee"][0], lee7_views, v2_temps.get("small_cnn", 0.8317)
+                        )
+                        del lee7_views
+                        lee7_views = None
+            finally:
+                raw_views = None
+                hybrid_views = None
+                lee7_views = None
+                gc.collect()
 
         meta = variant_cfg["meta_learner"]
         temperatures = variant_cfg["temperatures"]
