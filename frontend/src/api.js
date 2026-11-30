@@ -7,7 +7,7 @@
 
 import { SAMPLE_DATASETS } from './data/sampleDatasets';
 
-const RAW_BASE = (import.meta.env.VITE_API_BASE_URL || '/api').trim();
+const RAW_BASE = (import.meta.env.VITE_API_BASE_URL || (import.meta.env.PROD ? 'https://sar-classifier-app.onrender.com/api' : '/api')).trim();
 const BASE = RAW_BASE.replace(/\/+$/, '');
 
 /**
