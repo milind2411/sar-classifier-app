@@ -92,6 +92,74 @@ export const MODEL_META = {
 
 export const MODEL_OPTIONS = [MODEL_META.v3, MODEL_META['v3-lite'], MODEL_META.v2, MODEL_META.v1];
 
+/**
+ * Verified strictly angle-free 5-fold `fold_coarse` nested-CV benchmarks (N = 1,604).
+ * Production serving runs v3 and v3-lite on CPU ONNX Runtime; v4 (CROMA) is an
+ * offline GPU-tier research benchmark reproduced via scripts/train_v4_sar_fm_colab.py.
+ */
+export const NESTED_CV_BENCHMARKS = [
+  {
+    id: 'v3',
+    label: 'Hybrid 6-Model Stack (v3)',
+    tier: 'Live ONNX (Default)',
+    isOfflineBenchmark: false,
+    isHighlighted: false,
+    accuracyPct: 91.58,
+    logloss: 0.20245,
+    rocAuc: 0.97546,
+    deltaLogloss: null,
+    notes: '4 native models + 2 v2 Lee CNNs; 0.84 selective gate',
+  },
+  {
+    id: 'v3-lite',
+    label: 'Fast 4-Model Stack (v3-lite)',
+    tier: 'Live ONNX',
+    isOfflineBenchmark: false,
+    isHighlighted: false,
+    accuracyPct: 91.83,
+    logloss: 0.19976,
+    rocAuc: 0.97637,
+    deltaLogloss: null,
+    notes: '4 native models (skipping v2 Lee branches); baseline for v4',
+  },
+  {
+    id: 'croma-stage-a',
+    label: 'CROMA Stage A (Frozen Linear Probe)',
+    tier: 'Offline GPU Benchmark',
+    isOfflineBenchmark: true,
+    isHighlighted: false,
+    accuracyPct: 85.16,
+    logloss: 0.34854,
+    rocAuc: 0.93043,
+    deltaLogloss: null,
+    notes: 'Frozen Sentinel-1 SSL embeddings + L2 logistic probe',
+  },
+  {
+    id: 'croma-stage-b',
+    label: 'CROMA Stage B (Rank-8 LoRA + 8-view D4 TTA)',
+    tier: 'Offline GPU Benchmark',
+    isOfflineBenchmark: true,
+    isHighlighted: false,
+    accuracyPct: 89.59,
+    logloss: 0.34209,
+    rocAuc: 0.96052,
+    deltaLogloss: null,
+    notes: 'Rank-8 LoRA adapters + partial last-block fine-tuning',
+  },
+  {
+    id: 'v4-croma',
+    label: 'v4 (v3-lite + CROMA, GPU benchmark)',
+    tier: 'Offline GPU Benchmark',
+    isOfflineBenchmark: true,
+    isHighlighted: true,
+    accuracyPct: 92.14,
+    logloss: 0.18899,
+    rocAuc: 0.97833,
+    deltaLogloss: -0.01077,
+    notes: 'Nested CV mean CROMA meta-weight 0.3906; clears < 0.1998 target',
+  },
+];
+
 export const VOTE_MODEL_META = {
   small_cnn_raw: { label: 'Small CNN (Raw dB)', shortLabel: 'CNN Raw', subtitle: 'Unfiltered dB' },
   convnext_tiny: { label: 'ConvNeXt-Tiny', shortLabel: 'ConvNeXt-T', subtitle: 'Unfiltered dB' },
