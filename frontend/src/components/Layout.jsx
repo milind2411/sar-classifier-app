@@ -166,7 +166,7 @@ export default function Layout() {
               SAR Vision
             </span>
             <p className="text-sm text-muted max-w-[48ch]">
-              Sentinel-1 C-band target recognition between surface vessels and glacial icebergs using dual-branch ResNet50 fusion and calibrated ensemble review.
+              Sentinel-1 C-band target recognition between surface vessels and glacial icebergs using angle-free ONNX ensembles (v3-lite / v3), Mondrian conformal uncertainty gates, and CA-CFAR wide-scene detection.
             </p>
           </div>
 

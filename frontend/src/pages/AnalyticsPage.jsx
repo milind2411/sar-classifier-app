@@ -209,44 +209,6 @@ export default function AnalyticsPage() {
     return history.filter((h) => h.predicted_class === filterClass);
   }, [history, filterClass]);
 
-  if (loading) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[50vh] text-center space-y-3">
-        <div className="w-8 h-8 rounded-full border-2 border-rule border-t-cool motion-safe:animate-spin motion-reduce:animate-none" aria-hidden="true" />
-        <span className="text-xs text-muted">Loading telemetry audit data…</span>
-      </div>
-    );
-  }
-
-  if (isDisabled) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[50vh] text-center p-6">
-        <div className="console-panel p-8 max-w-md w-full space-y-4">
-          <div className="w-12 h-12 rounded-md bg-paper-3 border border-rule flex items-center justify-center mx-auto text-muted">
-            <svg xmlns="http://www.w3.org/2000/svg" className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5} aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636" />
-            </svg>
-          </div>
-          <div>
-            <h1 className="text-lg font-semibold text-ink">Prediction History</h1>
-            <p className="text-sm text-muted mt-1">History is disabled on this deployment.</p>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[50vh] text-center p-6">
-        <div className="p-4 rounded-md bg-bad-soft border border-bad/40 text-bad text-sm max-w-md w-full space-y-2">
-          <p className="font-semibold">Failed to load analytics</p>
-          <p className="text-xs">{error}</p>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <motion.div
       variants={containerVariants}
@@ -260,18 +222,21 @@ export default function AnalyticsPage() {
             Prediction Audit and Telemetry Analytics
           </h1>
           <p className="text-muted text-sm mt-1 max-w-2xl">
-            Historical evaluation counts, confidence distribution, and viewing geometry across recorded passes ({stats.total} records).
+            Verified 5-fold nested-CV frontiers and benchmark comparisons, alongside live SQLite audit counts and confidence distributions
+            {!loading && !isDisabled && !error ? ` (${stats.total} records)` : ''}.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => downloadAuditCsv(false).catch((err) => setExportErr(err.message))}
-            className="btn-secondary text-xs whitespace-nowrap"
-          >
-            Export Audit CSV
-          </button>
-        </div>
+        {!loading && !isDisabled && !error && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => downloadAuditCsv(false).catch((err) => setExportErr(err.message))}
+              className="btn-secondary text-xs whitespace-nowrap"
+            >
+              Export Audit CSV
+            </button>
+          </div>
+        )}
       </motion.div>
 
       {exportErr && (
@@ -434,7 +399,33 @@ export default function AnalyticsPage() {
         <BenchmarkTable />
       </motion.div>
 
-      <motion.div variants={itemVariants} className="console-panels grid-cols-2 sm:grid-cols-3 lg:grid-cols-6">
+      {loading ? (
+        <div className="console-panel p-8 flex flex-col items-center justify-center text-center space-y-3">
+          <div className="w-7 h-7 rounded-full border-2 border-rule border-t-cool motion-safe:animate-spin motion-reduce:animate-none" aria-hidden="true" />
+          <span className="text-xs text-muted">Loading live SQLite telemetry audit data…</span>
+        </div>
+      ) : isDisabled ? (
+        <div className="console-panel p-6 flex items-center gap-4">
+          <div className="w-10 h-10 rounded-md bg-paper-3 border border-rule flex items-center justify-center text-muted shrink-0">
+            <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5} aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636" />
+            </svg>
+          </div>
+          <div>
+            <h2 className="text-sm font-semibold text-ink">Live Prediction History Disabled</h2>
+            <p className="text-xs text-muted mt-0.5">
+              Persistent SQLite audit history is turned off on this deployment (<code className="font-mono text-cool">HISTORY_ENABLED=false</code>). Static nested-CV benchmarks and frontier tools above remain fully interactive.
+            </p>
+          </div>
+        </div>
+      ) : error ? (
+        <div className="p-4 rounded-md bg-bad-soft border border-bad/40 text-bad text-sm space-y-1">
+          <p className="font-semibold">Live audit telemetry unavailable</p>
+          <p className="text-xs">{error}</p>
+        </div>
+      ) : (
+        <>
+          <motion.div variants={itemVariants} className="console-panels grid-cols-2 sm:grid-cols-3 lg:grid-cols-6">
         <div className="p-4">
           <p className="text-xs text-muted">Inferences logged</p>
           <p className="num text-xl font-semibold text-ink mt-1">{stats.total}</p>
@@ -667,6 +658,8 @@ export default function AnalyticsPage() {
           </div>
         )}
       </motion.div>
+        </>
+      )}
     </motion.div>
   );
 }

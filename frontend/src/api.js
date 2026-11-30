@@ -402,6 +402,28 @@ export function predictBatch(chips, model = 'v3') {
   return request(`/predict/batch${query}`, { chips: normalizedChips }, timeoutMs);
 }
 
+export const MAX_VERCEL_PROXY_BYTES = 4 * 1024 * 1024;
+
+export function isRelativeProxyApi() {
+  return Boolean(import.meta.env.PROD) && BASE.startsWith('/');
+}
+
+let cachedSamplesAvailable = null; // null (unknown) | true | false
+let inFlightHealthPromise = null;
+let sampleDiscoveryPromise = null;
+
+export function setSamplesAvailable(available) {
+  if (typeof available === 'boolean') {
+    cachedSamplesAvailable = available;
+  }
+}
+
+export function resetSamplesAvailabilityCache() {
+  cachedSamplesAvailable = null;
+  inFlightHealthPromise = null;
+  sampleDiscoveryPromise = null;
+}
+
 /**
  * Fetch active model availability, resolved default model, and dynamic v3 metadata.
  */
@@ -411,7 +433,9 @@ export async function fetchModels(timeoutMs = 15_000) {
   try {
     const res = await fetch(`${BASE}/models`, { signal: controller.signal });
     if (!res.ok) throw new Error(`Models metadata error ${res.status}`);
-    return await parseJsonSafe(res, 'Models metadata');
+    const data = await parseJsonSafe(res, 'Models metadata');
+    setSamplesAvailable(data?.samples_available);
+    return data;
   } finally {
     clearTimeout(timer);
   }
@@ -420,18 +444,31 @@ export async function fetchModels(timeoutMs = 15_000) {
 /**
  * Health check querying the backend root /health endpoint.
  * Works both via local Vite proxy ('/health') and against absolute VITE_API_BASE_URL.
- * @returns {Promise<{ status: string }>}
+ * @returns {Promise<{ status: string, samples_available?: boolean }>}
  */
 export async function checkHealth(timeoutMs = 15_000) {
   const healthUrl = getHealthUrl();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const probe = (async () => {
+    try {
+      const res = await fetch(healthUrl, { signal: controller.signal });
+      if (!res.ok) throw new Error(`Backend unreachable (status ${res.status})`);
+      const data = await parseJsonSafe(res, 'Health check');
+      setSamplesAvailable(data?.samples_available);
+      return data;
+    } finally {
+      clearTimeout(timer);
+    }
+  })();
+
+  inFlightHealthPromise = probe;
   try {
-    const res = await fetch(healthUrl, { signal: controller.signal });
-    if (!res.ok) throw new Error(`Backend unreachable (status ${res.status})`);
-    return await parseJsonSafe(res, 'Health check');
+    return await probe;
   } finally {
-    clearTimeout(timer);
+    if (inFlightHealthPromise === probe) {
+      inFlightHealthPromise = null;
+    }
   }
 }
 
@@ -479,11 +516,45 @@ export async function fetchSamples() {
 
 /**
  * Load full radar chip for a given sample ID.
- * Tries backend /api/samples/{id}, then static public /sample_chips/{id}.json,
- * and finally deterministic simulated SAR demo chips when competition imagery
- * is excluded from public deployment.
+ * When samples_available === false (or a public deployment 404 is detected once),
+ * short-circuits straight to deterministic simulated SAR demo chips.
  */
 export async function loadSampleChip(sampleId) {
+  if (cachedSamplesAvailable === null && inFlightHealthPromise) {
+    await Promise.race([inFlightHealthPromise.catch(() => null), delay(1_500)]);
+  }
+  if (cachedSamplesAvailable === false) {
+    return generateSyntheticSampleChip(sampleId);
+  }
+
+  if (cachedSamplesAvailable === null) {
+    if (!sampleDiscoveryPromise) {
+      sampleDiscoveryPromise = (async () => {
+        const fromBackend = await fetchJsonChipOrNull(`${BASE}/samples/${sampleId}`, 4_000);
+        if (fromBackend) {
+          cachedSamplesAvailable = true;
+          return { firstId: sampleId, chip: fromBackend };
+        }
+        const fromStatic = await fetchJsonChipOrNull(`/sample_chips/${sampleId}.json`, 4_000);
+        if (fromStatic) {
+          cachedSamplesAvailable = true;
+          return { firstId: sampleId, chip: fromStatic };
+        }
+        cachedSamplesAvailable = false;
+        return null;
+      })().finally(() => {
+        sampleDiscoveryPromise = null;
+      });
+    }
+    const discovered = await sampleDiscoveryPromise;
+    if (discovered && discovered.firstId === sampleId) {
+      return discovered.chip;
+    }
+    if (cachedSamplesAvailable === false) {
+      return generateSyntheticSampleChip(sampleId);
+    }
+  }
+
   const fromBackend = await fetchJsonChipOrNull(`${BASE}/samples/${sampleId}`, 4_000);
   if (fromBackend) {
     return fromBackend;
@@ -529,6 +600,13 @@ export async function ingestScene(file, params = {}) {
     max_targets,
   }).toString();
 
+  const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+  if (isRelativeProxyApi() && file.size > MAX_VERCEL_PROXY_BYTES) {
+    throw new Error(
+      `Scene file (${sizeMb} MB) exceeds the 4 MB public Vercel proxy upload limit. Crop or downsample the scene under 4 MB, or run the Docker/local backend (supports up to 50 MB).`,
+    );
+  }
+
   const formData = new FormData();
   formData.append('file', file);
 
@@ -542,6 +620,11 @@ export async function ingestScene(file, params = {}) {
       signal: controller.signal,
     });
     if (!res.ok) {
+      if (res.status === 413 && file.size > MAX_VERCEL_PROXY_BYTES) {
+        throw new Error(
+          `Scene file (${sizeMb} MB) exceeded the hosting proxy upload limit (~4 MB on Vercel). Use a smaller cropped scene or run a direct backend (up to 50 MB).`,
+        );
+      }
       const detail = await parseJsonSafe(res, 'Scene ingest').catch(() => ({}));
       const err = new Error(detail.detail || `Scene ingest error ${res.status}`);
       err.status = res.status;

@@ -9,7 +9,7 @@ const HERO_SPECIMENS = ['ship_1', 'iceberg_2', 'iceberg_1'];
 
 function HeroChipSpecimen() {
   const [selectedId, setSelectedId] = useState('ship_1');
-  const [modelMode, setModelMode] = useState('v3');
+  const [modelMode, setModelMode] = useState('v3-lite');
   const [chipData, setChipData] = useState(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const canvasRef = useRef(null);
@@ -90,13 +90,13 @@ function HeroChipSpecimen() {
           })}
         </div>
 
-        <div className="flex items-center gap-1.5" role="group" aria-label="Preview model mode">
-          {['v1', 'v2', 'v3'].map((mode) => (
+        <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Preview model mode">
+          {['v3-lite', 'v3', 'v2', 'v1'].map((mode) => (
             <button
               key={mode}
               type="button"
               onClick={() => setModelMode(mode)}
-              className={`px-2.5 py-1 rounded-pill text-sm font-medium border transition-colors duration-micro cursor-pointer ${
+              className={`px-2.5 py-1 rounded-pill text-xs sm:text-sm font-medium border transition-colors duration-micro cursor-pointer ${
                 modelMode === mode
                   ? mode === 'v1'
                     ? 'bg-paper text-cool border-rule-2'
@@ -104,7 +104,7 @@ function HeroChipSpecimen() {
                   : 'bg-paper-3 text-muted border-rule hover:text-ink'
               }`}
             >
-              {mode === 'v1' ? 'ResNet50 (v1)' : `Ensemble (${mode})`}
+              {mode === 'v1' ? 'ResNet50 (v1)' : mode === 'v3-lite' ? 'Fast 4-Model (v3-lite)' : `Ensemble (${mode})`}
             </button>
           ))}
         </div>
@@ -171,9 +171,15 @@ function HeroChipSpecimen() {
               </dd>
             </div>
             <div>
-              <dt className="text-muted">Review rule</dt>
+              <dt className="text-muted">Review &amp; conformal rule</dt>
               <dd className="num text-accent mt-0.5">
-                {modelMode === 'v3' ? 'Threshold 0.84' : modelMode === 'v2' ? 'Threshold 0.825' : 'Direct 0.50'}
+                {modelMode === 'v3-lite'
+                  ? 'Threshold 0.87 + Conformal'
+                  : modelMode === 'v3'
+                    ? 'Threshold 0.84 + Conformal'
+                    : modelMode === 'v2'
+                      ? 'Threshold 0.825'
+                      : 'Direct 0.50'}
               </dd>
             </div>
           </dl>
@@ -214,46 +220,53 @@ export default function LandingPage() {
       spec: '5 × 5 kernel · unclipped variance',
     },
     {
-      title: 'Multi-model ensemble & angle-free classification',
+      title: 'Angle-free ensembles & conformal review',
       detail:
-        'Ensemble (v3) stacks ConvNeXt-Tiny, DenseNet-121, raw/Lee CNNs, and a 58-feature angle-free XGBoost via L2 logistic regression (0.84 review gate). Ensemble (v2) evaluates Lee-filtered imagery with 8-view TTA, while ResNet50 (v1) retains incidence angle θ.',
-      spec: 'Ensemble (v3) · Ensemble (v2) · ResNet50 (v1)',
+        'Default Fast 4-Model (v3-lite) and Hybrid 6-Model (v3) stack ConvNeXt-Tiny, DenseNet-121, raw/Lee CNNs, and 58-feature angle-free XGBoost via L2 logistic stacking with Mondrian conformal prediction sets ({Ship}, {Iceberg}, {Ship, Iceberg}) and calibrated human review gates.',
+      spec: 'v3-lite (0.87) · v3 (0.84) · v4 CROMA offline benchmark',
     },
     {
-      title: 'Spatial attribution and sensitivity sweeps',
+      title: 'TensorFlow-free spatial attribution & CA-CFAR scenes',
       detail:
-        'Inspect 10 × 10 Grad-CAM activation maps targeting conv3_block4_3_conv on v1, measure Target-to-Clutter Ratio in dB, and test v1 classification stability across counterfactual incidence angles from 30° to 46°.',
-      spec: 'conv3_block4_3_conv · 30° to 46°',
+        'Compute native ONNX ConvNeXt Eigen-CAM spatial heatmaps and exact 58-feature XGBoost TreeSHAP attributions cleanly on CPU, run v1 incidence-angle sensitivity sweeps, or scan wide-area GeoTIFF / NPZ scenes via CA-CFAR prescreening.',
+      spec: 'Eigen-CAM + TreeSHAP · CA-CFAR Scene ATR',
     },
   ];
 
   const architectureRows = [
     {
+      model: 'Fast 4-Model (v3-lite · Default)',
+      inputs: '75 × 75 raw dB + hybrid power (no θ)',
+      diagnostics: 'ONNX Eigen-CAM + TreeSHAP + Mondrian conformal set',
+      review: 'Human review below 0.87',
+      latency: '~0.4 s (CPU)',
+    },
+    {
       model: 'Hybrid Ensemble (v3)',
       inputs: '75 × 75 raw + 7x7 Lee (ignores θ)',
-      diagnostics: '6-model stack + angle-free XGBoost votes',
+      diagnostics: '6-model stack + Eigen-CAM + TreeSHAP + Conformal',
       review: 'Human review below 0.84',
-      latency: '~1.5 s (CPU)',
+      latency: '~0.8 s (CPU)',
     },
     {
       model: 'Ensemble (v2)',
       inputs: '75 × 75 image only (ignores θ)',
       diagnostics: 'EffNetV2-S + Small CNN votes, TTA spread',
       review: 'Human review below 0.825',
-      latency: '100 to 160 ms',
+      latency: '100 to 250 ms',
     },
     {
       model: 'ResNet50 fusion (v1)',
       inputs: '75 × 75 [HH, HV, HH−HV] + θ',
-      diagnostics: 'Grad-CAM, angle sweep, XGBoost compare',
+      diagnostics: 'Angle sweep, XGBoost compare (optional TF Grad-CAM)',
       review: 'Direct 0.50 cutoff',
       latency: 'Under 50 ms',
     },
     {
       model: 'GLCM + XGBoost (v3)',
       inputs: '58 Haralick, clutter & raw morphology (no θ)',
-      diagnostics: 'Ranked feature importance bars',
-      review: 'Baseline & L1 stack input',
+      diagnostics: 'TreeSHAP & comparison baseline',
+      review: 'L1 stack & compare input',
       latency: 'Under 20 ms',
     },
   ];
@@ -330,10 +343,10 @@ export default function LandingPage() {
       <section aria-labelledby="models-heading" className="border-t border-rule pt-16 space-y-8">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-end">
           <h2 id="models-heading" className="lg:col-span-7 text-ink">
-            Three model modes and an angle-free texture baseline.
+            Four serving tiers and an angle-free texture baseline.
           </h2>
           <p className="lg:col-span-5 text-ink-2 text-base">
-            Switch between ResNet50 (v1), Ensemble (v2), and the default angle-free Hybrid Ensemble (v3) inside single-chip, batch, or scene analysis.
+            Default to Fast 4-Model (v3-lite) for slim 512 MB cloud serving, or switch across Hybrid (v3), Lee Ensemble (v2), and ResNet50 (v1) inside chip, batch, or scene analysis.
           </p>
         </div>
 
@@ -375,26 +388,26 @@ export default function LandingPage() {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-8 border-b border-rule pb-8">
           <div className="space-y-1">
             <span className="num text-3xl md:text-4xl font-medium text-ink block">
-              91.6%
+              91.8%
             </span>
             <span className="text-sm text-muted block">
-              v3 angle-grouped 5-fold CV accuracy (0.975 AUC)
+              v3-lite angle-grouped 5-fold CV accuracy (0.976 AUC)
             </span>
           </div>
           <div className="md:border-l md:border-rule md:pl-8 space-y-1">
             <span className="num text-3xl md:text-4xl font-medium text-cool block">
-              96.8%
+              97.3%
             </span>
             <span className="text-sm text-muted block">
-              Accuracy on v3 chips accepted above the 0.84 threshold
+              Accuracy on v3-lite chips accepted above the 0.87 threshold
             </span>
           </div>
           <div className="md:border-l md:border-rule md:pl-8 space-y-1">
             <span className="num text-3xl md:text-4xl font-medium text-accent block">
-              83.9%
+              82.9%
             </span>
             <span className="text-sm text-muted block">
-              Accepted automatically while flagging ambiguous targets for review
+              Accepted automatically with conformal uncertainty escalation
             </span>
           </div>
         </div>
@@ -405,7 +418,7 @@ export default function LandingPage() {
               Evaluation boundaries
             </h2>
             <p className="text-base text-ink-2 leading-relaxed">
-              Evaluated with coarse angle-grouped 5-fold CV on Statoil/C-CORE (N=1,604; no independent held-out test set): v3 reaches 91.6% full accuracy and accepts 83.9% of chips at 96.8% accuracy above the 0.84 threshold, flagging ambiguous contacts for human review.
+              Evaluated with coarse angle-grouped 5-fold nested CV on Statoil/C-CORE (N=1,604; no independent held-out test set): default v3-lite reaches 91.83% overall accuracy (0.976 AUC) and accepts 82.9% of chips at 97.29% selective accuracy, while v3 reaches 91.58% and the offline GPU CROMA benchmark (v4) reaches 92.14%.
             </p>
           </div>
           <div className="lg:col-span-4 flex flex-wrap lg:justify-end gap-3">

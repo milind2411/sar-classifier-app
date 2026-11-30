@@ -25,6 +25,7 @@ from inference_v2 import SARClassifierV2
 from inference_v3 import SARClassifierV3
 from gradcam import GradCamService
 from ort_utils import get_model_swap_lock, is_low_memory_mode
+from routers.samples import are_samples_available
 from xgb_inference import XGBoostBaselineClassifier
 from preprocessing.radar_telemetry import extract_radar_quality_telemetry
 from history import (
@@ -154,6 +155,7 @@ def get_models():
     return {
         "default_model": resolve_default_model(),
         "available_models": available_models,
+        "samples_available": are_samples_available(),
         "v3": SARClassifierV3.get_metadata(),
         "v3_lite": SARClassifierV3.get_lite_metadata(),
     }

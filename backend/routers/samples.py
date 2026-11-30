@@ -13,6 +13,15 @@ router = APIRouter()
 SAMPLES_DIR = Path(__file__).resolve().parents[1] / "data" / "sample_chips"
 FALLBACK_DIR = Path(__file__).resolve().parents[2] / "local_data" / "sample_chips"
 
+
+def are_samples_available() -> bool:
+    """Return True when real sample chip files exist in SAMPLES_DIR or FALLBACK_DIR."""
+    for entry in SAMPLE_CATALOG:
+        sample_id = entry["id"]
+        if (SAMPLES_DIR / f"{sample_id}.json").exists() or (FALLBACK_DIR / f"{sample_id}.npz").exists():
+            return True
+    return False
+
 SAMPLE_CATALOG = [
     {
         "id": "ship_1",

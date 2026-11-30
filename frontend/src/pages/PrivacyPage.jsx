@@ -21,7 +21,7 @@ export default function PrivacyPage() {
       id: 'history-fields',
       title: 'Stored prediction history fields',
       description:
-        'When history is enabled, only structured prediction metadata is recorded: timestamp, predicted class (ship/iceberg), confidence score, probability of iceberg, radar incidence angle (θ), pipeline model used, and input source category (preset, file_upload, or synthetic_stress_test). Raw radar pixel arrays (band_1, band_2) and uploaded filenames are never stored.',
+        'When history is enabled, only structured prediction metadata is recorded: timestamp, predicted class (ship/iceberg), confidence score, probability of iceberg, radar incidence angle (θ, when supplied), pipeline model used, input source route (predict, batch, or upload), and optional analyst review overrides. Raw radar pixel arrays (band_1, band_2) and uploaded filenames are never stored.',
     },
     {
       id: 'in-memory-uploads',
@@ -39,7 +39,7 @@ export default function PrivacyPage() {
       id: 'server-logs-and-history',
       title: 'Privacy-preserving logs and deployment visibility',
       description:
-        'Server operational logs record HTTP statuses, endpoints, and file format extensions without capturing client IP addresses, raw radar imagery, or original file names. When prediction history is enabled on a shared deployment, recorded inference history is visible across clients of that instance. Operators can fully disable history storage by setting HISTORY_ENABLED=false. The site is hosted by Vercel (frontend) and Hugging Face (backend), and those providers receive standard request metadata such as IP addresses as part of serving the site.',
+        'Server operational logs record HTTP statuses, endpoints, and sanitized format extensions without capturing raw radar imagery or original user file paths. When prediction history is enabled on a shared deployment, recorded inference history is visible across clients of that instance. Operators can fully disable history storage by setting HISTORY_ENABLED=false. The public deployment is hosted on Vercel (frontend static hosting and same-origin /api rewrites) and Render (FastAPI inference backend), and those providers receive standard HTTP request metadata as part of serving traffic.',
     },
   ];
 

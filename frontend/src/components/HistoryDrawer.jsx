@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { Link } from 'react-router-dom';
 import { getHistory, submitPredictionReview, downloadAuditCsv } from '../api';
+import { getModelMeta } from '../data/models';
 
 function formatReadableTime(isoStr) {
   if (!isoStr) return 'Unknown';
@@ -247,6 +248,11 @@ export default function HistoryDrawer({ isOpen, onClose }) {
                       const confidencePct = (item.confidence * 100).toFixed(1);
                       const probIcebergPct = (item.probability_iceberg * 100).toFixed(1);
                       const probShipPct = ((1 - item.probability_iceberg) * 100).toFixed(1);
+                      const rowReviewThreshold = getModelMeta(item.model_used, 'v1').defaultReviewThreshold;
+                      const rowNeedsReview =
+                        !item.analyst_label &&
+                        rowReviewThreshold != null &&
+                        item.confidence < rowReviewThreshold;
 
                       return (
                         <div
@@ -279,7 +285,7 @@ export default function HistoryDrawer({ isOpen, onClose }) {
                                     Verified: {item.analyst_label}
                                   </span>
                                 ) : (
-                                  item.confidence < 0.87 && (
+                                  rowNeedsReview && (
                                     <span className="badge border-accent/40 bg-accent-soft text-accent text-[10px]">
                                       Needs Review
                                     </span>
@@ -314,7 +320,7 @@ export default function HistoryDrawer({ isOpen, onClose }) {
                             </div>
                           </button>
 
-                          {!item.analyst_label && item.confidence < 0.87 && !isExpanded && (
+                          {rowNeedsReview && !isExpanded && (
                             <div className="px-3.5 pb-2.5 pt-0 flex items-center justify-between gap-2 text-xs">
                               <span className="text-[11px] text-accent">Quick HITL triage:</span>
                               <div className="flex items-center gap-1.5">

@@ -6,7 +6,9 @@
   ::selection { background: color-mix(in oklab, var(--color-accent) 25%, transparent); color: var(--color-ink); }
   :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
   a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 0.16em; }
-  button, a { white-space: nowrap; }
+  @media (min-width: 24rem) {
+    button, a { white-space: nowrap; }
+  }
   button:active:not(:disabled), [role="button"]:active:not([aria-disabled="true"]) { transform: translateY(1px); }
   button:disabled, input:disabled, select:disabled, textarea:disabled { opacity: 0.55; cursor: not-allowed; }
   h1, h2, h3 { margin: 0; font-family: var(--font-display); font-weight: var(--display-weight, 500); font-synthesis: none; letter-spacing: var(--tracking-display); line-height: 1.05; overflow-wrap: break-word; min-width: 0; text-wrap: balance; }

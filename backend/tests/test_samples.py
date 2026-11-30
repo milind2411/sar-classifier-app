@@ -80,3 +80,30 @@ def test_get_sample_chip_missing_files_returns_404(monkeypatch):
     response = client.get("/api/samples/ship_1")
     assert response.status_code == 404
     assert "not found on server" in response.json()["detail"]
+
+
+def test_health_and_models_expose_samples_available_flag(monkeypatch, tmp_path):
+    """Verify /health and /api/models accurately report samples_available based on disk files."""
+    import routers.samples as samples_module
+
+    empty_samples = tmp_path / "empty_samples"
+    empty_fallback = tmp_path / "empty_fallback"
+    empty_samples.mkdir()
+    empty_fallback.mkdir()
+    monkeypatch.setattr(samples_module, "SAMPLES_DIR", empty_samples)
+    monkeypatch.setattr(samples_module, "FALLBACK_DIR", empty_fallback)
+
+    h_false = client.get("/health")
+    m_false = client.get("/api/models")
+    assert h_false.status_code == 200
+    assert m_false.status_code == 200
+    assert h_false.json()["samples_available"] is False
+    assert m_false.json()["samples_available"] is False
+
+    (empty_samples / "ship_1.json").write_text("{}", encoding="utf-8")
+    h_true = client.get("/health")
+    m_true = client.get("/api/models")
+    assert h_true.status_code == 200
+    assert m_true.status_code == 200
+    assert h_true.json()["samples_available"] is True
+    assert m_true.json()["samples_available"] is True

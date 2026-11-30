@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
-import { ingestScene, predict } from '../api';
+import { ingestScene, predict, MAX_VERCEL_PROXY_BYTES, isRelativeProxyApi } from '../api';
 import { useChip } from '../context/ChipContext';
 import useDocumentTitle from '../hooks/useDocumentTitle';
 import { MODEL_OPTIONS, getModelMeta, getVoteModelMeta, getReviewThreshold } from '../data/models';
@@ -131,6 +131,15 @@ export default function ScenePage() {
 
   const handleIngest = useCallback(async (f) => {
     if (!f) return;
+    if (isRelativeProxyApi() && f.size > MAX_VERCEL_PROXY_BYTES) {
+      const sizeMb = (f.size / (1024 * 1024)).toFixed(1);
+      setError(
+        `Scene file "${f.name}" (${sizeMb} MB) exceeds the 4 MB public Vercel proxy upload limit. Crop or downsample the scene under 4 MB, or run the Docker/local backend (supports up to 50 MB).`,
+      );
+      setLoading(false);
+      setProgress(null);
+      return;
+    }
     setLoading(true);
     setError(null);
     setManifest(null);
@@ -372,7 +381,7 @@ export default function ScenePage() {
                 <div>
                   <p className="text-ink font-semibold text-base">Drop a SAR scene file</p>
                   <p className="text-muted text-sm mt-1">
-                    Accepts <code className="text-cool">.npz</code>, <code className="text-cool">.json</code>, or dual-band GeoTIFF (<code className="text-cool">.tif/.tiff</code>) up to 50 MB
+                    Accepts <code className="text-cool">.npz</code>, <code className="text-cool">.json</code>, or dual-band GeoTIFF (<code className="text-cool">.tif/.tiff</code>) — up to 4 MB via Vercel proxy (50 MB direct Docker/local)
                   </p>
                   <p className="text-muted text-xs mt-1">
                     Must contain <code className="text-ink-2">band_1</code> (HH) &amp; <code className="text-ink-2">band_2</code> (HV) 2-D rasters (GeoTIFF ground spacing &amp; bounds auto-extracted)
