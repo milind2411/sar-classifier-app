@@ -53,9 +53,27 @@ export function generateSyntheticSampleChip(sampleId) {
 
   // Calibrate sea clutter & speckle looks to target scenario
   const isRoughSea = targetTcrDb < 7.0 || incAngle < 37.0;
+  const isTabular = isIceberg && targetTcrDb >= 10.0;
+  const isMarginal = isIceberg && targetTcrDb < 4.5;
   const looks = isRoughSea ? 3 : 4;
-  const clutterHhDb = isIceberg ? (isRoughSea ? -21.8 : -22.8) : (isRoughSea ? -25.4 : -28.0);
-  const clutterHvDb = isIceberg ? (isRoughSea ? -24.4 : -25.2) : (isRoughSea ? -28.4 : -31.0);
+  const clutterHhDb = isIceberg
+    ? isTabular
+      ? -26.8
+      : isMarginal
+        ? -23.2
+        : -23.6
+    : isRoughSea
+      ? -25.4
+      : -28.0;
+  const clutterHvDb = isIceberg
+    ? isTabular
+      ? -33.2
+      : isMarginal
+        ? -26.8
+        : -30.2
+    : isRoughSea
+      ? -28.4
+      : -31.0;
   const clutterHhPower = 10 ** (clutterHhDb / 10);
   const clutterHvPower = 10 ** (clutterHvDb / 10);
 
@@ -73,7 +91,7 @@ export function generateSyntheticSampleChip(sampleId) {
   const corePixels = 225;
   const desiredExcessFactor = Math.max(0.5, 10 ** (targetTcrDb / 10) - 1);
   // Broad icebergs spill part of their skirt outside 15x15; scale slightly so core TCR matches nominal catalog value
-  const spilloverScale = isIceberg ? 1.55 : 1.0;
+  const spilloverScale = isIceberg ? (isTabular ? 1.15 : isMarginal ? 1.0 : 1.25) : 1.0;
   const targetEnergyHh = desiredExcessFactor * corePixels * clutterHhPower * spilloverScale;
 
   // Build spatial target footprint weights (normalized to sum ~1 over grid)
@@ -107,12 +125,14 @@ export function generateSyntheticSampleChip(sampleId) {
       }
     }
   } else {
-    // Iceberg: broad glacial plateau / rounded volumetric dome with high HV depolarization
-    const isTabular = targetTcrDb >= 10.0;
-    const majorSigma = isTabular ? 7.4 + rng() * 1.0 : 4.8 + rng() * 1.0;
-    const minorSigma = isTabular ? 5.8 + rng() * 0.9 : 3.6 + rng() * 0.8;
-    const lobeOffsetU = (rng() - 0.5) * 2.4;
-    const lobeOffsetV = (rng() - 0.5) * 2.0;
+    // Iceberg: irregular diffuse glacial dome (or narrow weathered pinnacle when marginal)
+    const majorSigma = isTabular ? 4.6 + rng() * 0.7 : isMarginal ? 2.6 + rng() * 0.4 : 4.2 + rng() * 0.6;
+    const minorSigma = isTabular ? 3.6 + rng() * 0.6 : isMarginal ? 1.45 + rng() * 0.25 : 3.3 + rng() * 0.5;
+    const lobeOffsetU = (rng() - 0.5) * 2.8;
+    const lobeOffsetV = (rng() - 0.5) * 2.4;
+    const ridgeOffsetU = (rng() - 0.5) * 3.2;
+    const ridgeOffsetV = (rng() - 0.5) * 2.6;
+    const pinnacleGain = isMarginal ? 0.75 : 0.0;
 
     for (let r = 0; r < GRID_SIZE; r += 1) {
       for (let c = 0; c < GRID_SIZE; c += 1) {
@@ -121,14 +141,21 @@ export function generateSyntheticSampleChip(sampleId) {
         const u = dr * cosA + dc * sinA;
         const v = -dr * sinA + dc * cosA;
         const r2Main = (u / majorSigma) ** 2 + (v / minorSigma) ** 2;
-        const mainDome = isTabular ? Math.exp(-0.5 * (r2Main ** 1.35)) : Math.exp(-0.5 * r2Main);
+        const mainDome = Math.exp(-0.5 * r2Main);
         const facetLobe =
-          0.45 *
+          0.42 *
           Math.exp(
-            -0.5 * (((u - lobeOffsetU) / 3.4) ** 2 + ((v - lobeOffsetV) / 3.0) ** 2),
+            -0.5 * (((u - lobeOffsetU) / (0.72 * majorSigma)) ** 2 + ((v - lobeOffsetV) / (0.78 * minorSigma)) ** 2),
           );
-        const wHh = mainDome + facetLobe;
-        const wHv = 1.1 * mainDome + 0.9 * facetLobe;
+        const iceRidge =
+          0.26 *
+          Math.exp(
+            -0.5 * (((u - ridgeOffsetU) / (0.6 * majorSigma)) ** 2 + ((v - ridgeOffsetV) / (0.65 * minorSigma)) ** 2),
+          );
+        const pinnacleGlint = pinnacleGain * Math.exp(-0.5 * ((u ** 2 + v ** 2) / 0.85));
+        const wHh = mainDome + facetLobe + iceRidge + pinnacleGlint;
+        // Cross-pol volume return extends slightly deeper across diffuse glacial facets
+        const wHv = 0.92 * mainDome + 1.1 * facetLobe + 1.05 * iceRidge + 0.55 * pinnacleGlint;
         const idx = r * GRID_SIZE + c;
         footprintHh[idx] = wHh;
         footprintHv[idx] = wHv;
@@ -147,7 +174,7 @@ export function generateSyntheticSampleChip(sampleId) {
   }
 
   const targetEnergyHv = isIceberg
-    ? targetEnergyHh * 0.96
+    ? targetEnergyHh * (isMarginal ? 0.54 : isTabular ? 0.16 : 0.19)
     : targetEnergyHh * 0.22;
 
   const band1 = new Array(TOTAL_PIXELS);
@@ -180,8 +207,8 @@ export function generateSyntheticSampleChip(sampleId) {
 
       const pTargetHh = (footprintHh[idx] / (sumHh || 1)) * targetEnergyHh;
       const pTargetHv = (footprintHv[idx] / (sumHv || 1)) * targetEnergyHv;
-      const targetMod1 = isIceberg ? 0.9 + 0.2 * n1 : 0.78 + 0.44 * rawClutter1[idx];
-      const targetMod2 = isIceberg ? 0.9 + 0.2 * n2 : 0.78 + 0.44 * rawClutter2[idx];
+      const targetMod1 = isIceberg ? 0.58 + 0.42 * n1 : 0.78 + 0.44 * rawClutter1[idx];
+      const targetMod2 = isIceberg ? 0.58 + 0.42 * n2 : 0.78 + 0.44 * rawClutter2[idx];
 
       const p1 = clutterHhPower * n1 * swell + pTargetHh * targetMod1;
       const p2 = clutterHvPower * n2 * swell + pTargetHv * targetMod2;
