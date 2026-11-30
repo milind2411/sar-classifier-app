@@ -6,9 +6,28 @@
  */
 
 import { SAMPLE_DATASETS } from './data/sampleDatasets';
+import { generateSyntheticSampleChip } from './data/syntheticChips';
 
 const RAW_BASE = (import.meta.env.VITE_API_BASE_URL || (import.meta.env.PROD ? 'https://sar-classifier-app.onrender.com/api' : '/api')).trim();
 const BASE = RAW_BASE.replace(/\/+$/, '');
+
+function isJsonResponse(res) {
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  return ct.includes('application/json') || ct.includes('+json');
+}
+
+async function parseJsonSafe(res, fallbackLabel = 'API response') {
+  const text = await res.text();
+  if (!text) return {};
+  if (!isJsonResponse(res) && text.trimStart().startsWith('<')) {
+    throw new Error(`${fallbackLabel} returned HTML instead of JSON (endpoint unavailable or warming up)`);
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`${fallbackLabel} returned invalid JSON (HTTP ${res.status})`);
+  }
+}
 
 /**
  * Derive health endpoint URL from base URL.
@@ -49,12 +68,12 @@ async function request(endpoint, body, timeoutMs = REQUEST_TIMEOUT_MS) {
       signal: controller.signal,
     });
     if (!res.ok) {
-      const detail = await res.json().catch(() => ({}));
+      const detail = await parseJsonSafe(res, endpoint).catch(() => ({}));
       const err = new Error(detail.detail || `API error ${res.status}`);
       err.status = res.status;
       throw err;
     }
-    return await res.json();
+    return await parseJsonSafe(res, endpoint);
   } catch (err) {
     if (err.name === 'AbortError') {
       const timeoutErr = new Error(COLD_START_MESSAGE);
@@ -125,12 +144,12 @@ export async function submitPredictionReview(predictionId, analystLabel, analyst
       signal: controller.signal,
     });
     if (!res.ok) {
-      const detail = await res.json().catch(() => ({}));
+      const detail = await parseJsonSafe(res, 'Review update').catch(() => ({}));
       const err = new Error(detail.detail || `Review update failed (${res.status})`);
       err.status = res.status;
       throw err;
     }
-    return await res.json();
+    return await parseJsonSafe(res, 'Review update');
   } finally {
     clearTimeout(timer);
   }
@@ -143,7 +162,7 @@ export async function downloadAuditCsv(reviewedOnly = false) {
   const qs = reviewedOnly ? '?format=csv&reviewed_only=true' : '?format=csv';
   const res = await fetch(`${BASE}/history/export${qs}`);
   if (!res.ok) {
-    const detail = await res.json().catch(() => ({}));
+    const detail = await parseJsonSafe(res, 'Audit export').catch(() => ({}));
     throw new Error(detail.detail || `Audit export failed (${res.status})`);
   }
   const csvText = await res.text();
@@ -218,12 +237,12 @@ export async function getHistory(limit = 50) {
       signal: controller.signal,
     });
     if (!res.ok) {
-      const detail = await res.json().catch(() => ({}));
+      const detail = await parseJsonSafe(res, 'History').catch(() => ({}));
       const err = new Error(detail.detail || `API error ${res.status}`);
       err.status = res.status;
       throw err;
     }
-    return await res.json();
+    return await parseJsonSafe(res, 'History');
   } catch (err) {
     if (err.name === 'AbortError') {
       const timeoutErr = new Error(COLD_START_MESSAGE);
@@ -265,13 +284,13 @@ export function predictBatch(chips, model = 'v3') {
 /**
  * Fetch active model availability, resolved default model, and dynamic v3 metadata.
  */
-export async function fetchModels(timeoutMs = 10_000) {
+export async function fetchModels(timeoutMs = 15_000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(`${BASE}/models`, { signal: controller.signal });
     if (!res.ok) throw new Error(`Models metadata error ${res.status}`);
-    return await res.json();
+    return await parseJsonSafe(res, 'Models metadata');
   } finally {
     clearTimeout(timer);
   }
@@ -282,50 +301,79 @@ export async function fetchModels(timeoutMs = 10_000) {
  * Works both via local Vite proxy ('/health') and against absolute VITE_API_BASE_URL.
  * @returns {Promise<{ status: string }>}
  */
-export async function checkHealth() {
+export async function checkHealth(timeoutMs = 15_000) {
   const healthUrl = getHealthUrl();
-  const res = await fetch(healthUrl);
-  if (!res.ok) throw new Error(`Backend unreachable (status ${res.status})`);
-  return res.json();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(healthUrl, { signal: controller.signal });
+    if (!res.ok) throw new Error(`Backend unreachable (status ${res.status})`);
+    return await parseJsonSafe(res, 'Health check');
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // Backward-compatible alias
 export const healthCheck = checkHealth;
 
+async function fetchJsonChipOrNull(url, timeoutMs = 4_000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok || !isJsonResponse(res)) {
+      return null;
+    }
+    const data = await parseJsonSafe(res, url);
+    if (!data || !Array.isArray(data.band_1) || !Array.isArray(data.band_2)) {
+      return null;
+    }
+    return data;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Fetch list of curated benchmark target datasets from backend (with local fallback).
  */
 export async function fetchSamples() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5_000);
   try {
-    const res = await fetch(`${BASE}/samples`);
-    if (res.ok) {
-      return await res.json();
+    const res = await fetch(`${BASE}/samples`, { signal: controller.signal });
+    if (res.ok && isJsonResponse(res)) {
+      return await parseJsonSafe(res, 'Samples catalog');
     }
   } catch {
     // fallback to local catalog
+  } finally {
+    clearTimeout(timer);
   }
   return SAMPLE_DATASETS;
 }
 
 /**
  * Load full radar chip for a given sample ID.
- * Tries backend /api/samples/{id}, then static public /sample_chips/{id}.json.
+ * Tries backend /api/samples/{id}, then static public /sample_chips/{id}.json,
+ * and finally deterministic simulated SAR demo chips when competition imagery
+ * is excluded from public deployment.
  */
 export async function loadSampleChip(sampleId) {
-  try {
-    const res = await fetch(`${BASE}/samples/${sampleId}`);
-    if (res.ok) {
-      return await res.json();
-    }
-  } catch {
-    // fallback to static public asset
+  const fromBackend = await fetchJsonChipOrNull(`${BASE}/samples/${sampleId}`, 4_000);
+  if (fromBackend) {
+    return fromBackend;
   }
 
-  const res = await fetch(`/sample_chips/${sampleId}.json`);
-  if (!res.ok) {
-    throw new Error(`Failed to load target chip "${sampleId}"`);
+  const fromStatic = await fetchJsonChipOrNull(`/sample_chips/${sampleId}.json`, 4_000);
+  if (fromStatic) {
+    return fromStatic;
   }
-  return res.json();
+
+  return generateSyntheticSampleChip(sampleId);
 }
 
 /**
@@ -373,12 +421,12 @@ export async function ingestScene(file, params = {}) {
       signal: controller.signal,
     });
     if (!res.ok) {
-      const detail = await res.json().catch(() => ({}));
+      const detail = await parseJsonSafe(res, 'Scene ingest').catch(() => ({}));
       const err = new Error(detail.detail || `Scene ingest error ${res.status}`);
       err.status = res.status;
       throw err;
     }
-    return await res.json();
+    return await parseJsonSafe(res, 'Scene ingest');
   } catch (err) {
     if (err.name === 'AbortError') {
       const e = new Error('Scene ingestion timed out. Try a smaller scene or higher threshold.');
