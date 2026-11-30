@@ -39,6 +39,7 @@ audit_v2_errors.csv
 .continue-here.md
 .agents/
 .planning/
+skills-lock.json
 /*.png
 *.bak
 *BACKUP*

@@ -100,23 +100,23 @@ export default function AboutPage() {
               <span className="num text-sm text-cool">Stage 3</span>
             </div>
             <p className="text-sm text-ink-2 leading-relaxed">
-              Feeds unfiltered raw dB, Lee-filtered <code className="font-mono text-cool">[HH, HV, HH − HV]</code>, and a 58-feature texture/morphology vector into the angle-free 6-model hybrid ensemble (v3), the 2-model 8-view TTA ensemble (v2), or ResNet50 fusion (v1).
+              Feeds unfiltered raw dB, Lee-filtered <code className="font-mono text-cool">[HH, HV, HH − HV]</code>, and a 58-feature vector into the default Fast 4-Model stack (v3-lite), 6-model Hybrid Ensemble (v3), Lee Ensemble (v2), or ResNet50 fusion (v1).
             </p>
             <div className="num text-sm text-muted pt-2 border-t border-rule">
-              Neural ensembles and classical baseline
+              ONNX ensembles and classical baseline
             </div>
           </li>
 
           <li className="p-6 space-y-2">
             <div className="flex items-baseline justify-between">
-              <h3 className="text-ink">Telemetry and review routing</h3>
+              <h3 className="text-ink">Explainability and conformal triage</h3>
               <span className="num text-sm text-accent">Stage 4</span>
             </div>
             <p className="text-sm text-ink-2 leading-relaxed">
-              Outputs class probabilities, Target-to-Clutter Ratio (dB), Equivalent Number of Looks (ENL), v1 Grad-CAM spatial attribution maps, and selective human review flags on v2 and v3.
+              Outputs class probabilities, Target-to-Clutter Ratio (dB), Equivalent Number of Looks (ENL), TF-free ConvNeXt Eigen-CAM + XGBoost TreeSHAP attributions (plus optional v1 Grad-CAM), Mondrian conformal label sets, and selective human review gates.
             </p>
             <div className="num text-sm text-muted pt-2 border-t border-rule">
-              Review threshold 0.84 on v3 · 0.825 on v2
+              Review gate 0.87 (v3-lite) · 0.84 (v3) · 0.825 (v2)
             </div>
           </li>
         </ol>
@@ -157,25 +157,38 @@ export default function AboutPage() {
         </dl>
       </section>
 
-      {/* ── 04. Dual Architectures ── */}
+      {/* ── 04. Model Architectures ── */}
       <section id="models" className="border-t border-rule pt-12 space-y-6 scroll-mt-24">
         <div className="space-y-2">
           <h2 className="text-ink">
-            Hybrid ensemble (v3), ensemble (v2), and ResNet50 (v1)
+            Fast 4-Model (v3-lite), Hybrid (v3), Ensemble (v2), and ResNet50 (v1)
           </h2>
           <p className="text-ink-2 text-base max-w-[65ch]">
-            The system provides three selectable deep learning models plus a 58-feature angle-free classical baseline.
+            Production serving defaults to Fast 4-Model (v3-lite) for lightweight 512 MB execution, alongside selectable Hybrid (v3), Lee Ensemble (v2), ResNet50 (v1), and the 58-feature classical XGBoost baseline (plus offline GPU v4 CROMA benchmarks).
           </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
+          <div className="console-panel p-6 space-y-3">
+            <div className="flex items-baseline justify-between gap-2 border-b border-rule pb-3">
+              <h3 className="text-ink">Fast 4-Model (v3-lite)</h3>
+              <span className="badge badge-iceberg">UI Default</span>
+            </div>
+            <p className="text-sm text-ink-2 leading-relaxed">
+              Angle-free native 4-model ONNX/XGBoost stack combining ConvNeXt-Tiny, DenseNet-121, Small CNN Raw, and 58-feature XGBoost (91.83% CV accuracy). Omits legacy v2 Lee branches, includes Mondrian conformal sets, and routes below 0.87 confidence to review.
+            </p>
+            <div className="num text-sm text-muted pt-2 border-t border-rule">
+              Input: Raw dB + hybrid power (θ ignored)
+            </div>
+          </div>
+
           <div className="console-panel p-6 space-y-3">
             <div className="flex items-baseline justify-between gap-2 border-b border-rule pb-3">
               <h3 className="text-ink">Hybrid Ensemble (v3)</h3>
-              <span className="badge badge-iceberg">Default model</span>
+              <span className="badge border-rule text-ink-2">6-Model Stack</span>
             </div>
             <p className="text-sm text-ink-2 leading-relaxed">
-              Angle-free 6-model meta-learner combining ConvNeXt-Tiny, DenseNet-121, Small CNN Raw, 58-feature XGBoost, and v2 EfficientNetV2-S/Small CNN via L2 logistic stacking. Ignores <code className="font-mono text-accent">θ</code> and routes predictions below 0.84 confidence to human review.
+              Angle-free 6-model meta-learner combining the 4 native v3-lite models plus v2 EfficientNetV2-S and v2 Small CNN via L2 logistic stacking. Ignores <code className="font-mono text-accent">θ</code> and routes predictions below 0.84 confidence to human review.
             </p>
             <div className="num text-sm text-muted pt-2 border-t border-rule">
               Input: Raw dB + 7x7 Lee (θ ignored)
@@ -198,10 +211,10 @@ export default function AboutPage() {
           <div className="console-panel p-6 space-y-3">
             <div className="flex items-baseline justify-between gap-2 border-b border-rule pb-3">
               <h3 className="text-ink">ResNet50 fusion (v1)</h3>
-              <span className="badge badge-ship">Legacy (v1)</span>
+              <span className="badge badge-ship">Diagnostic (v1)</span>
             </div>
             <p className="text-sm text-ink-2 leading-relaxed">
-              Combines a convolutional ResNet50 backbone over Lee-filtered <code className="font-mono text-cool">[HH, HV, HH − HV]</code> chips with an auxiliary MLP branch encoding satellite incidence angle <code className="font-mono text-cool">θ</code>. Supports Grad-CAM spatial attribution and incidence angle sweeps.
+              Combines a convolutional ResNet50 backbone over Lee-filtered <code className="font-mono text-cool">[HH, HV, HH − HV]</code> chips with an auxiliary MLP branch encoding satellite incidence angle <code className="font-mono text-cool">θ</code>. Powers angle sensitivity sweeps and XGBoost comparison.
             </p>
             <div className="num text-sm text-muted pt-2 border-t border-rule">
               Input: [75 × 75 × 3] composite + scalar θ
@@ -227,30 +240,30 @@ export default function AboutPage() {
             Cross-validated performance and human review yield
           </h2>
           <p className="text-ink-2 text-base max-w-[68ch]">
-            Evaluated via coarse angle-grouped 5-fold cross-validation on Statoil/C-CORE (N=1,604; no independent test set): Hybrid Ensemble (v3) achieves 91.6% overall accuracy (0.975 AUC) and accepts 83.9% of chips at 96.8% accuracy above the 0.84 threshold.
+            Evaluated via coarse angle-grouped 5-fold nested cross-validation on Statoil/C-CORE (N=1,604; no independent test set): default Fast 4-Model (v3-lite) achieves 91.83% overall accuracy (0.976 AUC) and accepts 82.9% of chips at 97.29% selective accuracy above the 0.87 threshold; v3 reaches 91.58%, and the offline GPU v4 (CROMA) benchmark reaches 92.14%.
           </p>
         </div>
 
         <dl className="console-panels grid-cols-2 lg:grid-cols-4">
           <div className="p-5 space-y-1">
-            <dt className="text-sm text-muted">v3 overall accuracy</dt>
-            <dd className="num text-2xl font-medium text-ink">91.6%</dd>
-            <dd className="text-sm text-muted">Angle-grouped 5-fold CV (0.975 AUC)</dd>
+            <dt className="text-sm text-muted">v3-lite CV accuracy</dt>
+            <dd className="num text-2xl font-medium text-ink">91.83%</dd>
+            <dd className="text-sm text-muted">Angle-grouped 5-fold CV (0.976 AUC)</dd>
           </div>
           <div className="p-5 space-y-1">
             <dt className="text-sm text-muted">Accepted accuracy</dt>
-            <dd className="num text-2xl font-medium text-cool">96.8%</dd>
-            <dd className="text-sm text-muted">At 0.84 v3 review threshold</dd>
+            <dd className="num text-2xl font-medium text-cool">97.29%</dd>
+            <dd className="text-sm text-muted">At 0.87 v3-lite review threshold</dd>
           </div>
           <div className="p-5 space-y-1">
             <dt className="text-sm text-muted">Automated yield</dt>
-            <dd className="num text-2xl font-medium text-accent">83.9%</dd>
-            <dd className="text-sm text-muted">Accepted without escalation</dd>
+            <dd className="num text-2xl font-medium text-accent">82.9%</dd>
+            <dd className="text-sm text-muted">Accepted without conformal escalation</dd>
           </div>
           <div className="p-5 space-y-1">
-            <dt className="text-sm text-muted">CPU latency</dt>
-            <dd className="num text-2xl font-medium text-ink">50 ms to ~1.5 s</dd>
-            <dd className="text-sm text-muted">Under 50 ms v1 · 160 ms v2 · ~1.5 s v3</dd>
+            <dt className="text-sm text-muted">v4 CROMA (Offline GPU)</dt>
+            <dd className="num text-2xl font-medium text-ink">92.14%</dd>
+            <dd className="text-sm text-muted">LogLoss 0.18899 · ROC-AUC 0.97833</dd>
           </div>
         </dl>
 
@@ -260,14 +273,14 @@ export default function AboutPage() {
       {/* ── 06. Spatial Explainability ── */}
       <section id="explainability" className="border-t border-rule pt-12 space-y-4 scroll-mt-24">
         <h2 className="text-ink">
-          Spatial attribution via mid-network Grad-CAM
+          Native ONNX Eigen-CAM + TreeSHAP (and optional v1 Grad-CAM)
         </h2>
         <div className="text-ink-2 text-base leading-relaxed space-y-4 max-w-[68ch]">
           <p>
-            Instead of reading the final convolution layer (<code className="font-mono text-cool">conv5_block3_3_conv</code>), which collapses 75 × 75 chips down to a coarse 3 × 3 spatial grid, the v1 explainability module inspects <code className="font-mono text-cool">conv3_block4_3_conv</code> to retain a localized 10 × 10 attention map.
+            Default production explainability runs TensorFlow-free via rank-1 SVD Eigen-CAM over ConvNeXt-Tiny&rsquo;s pre-GAP spatial activations paired with exact 58-feature XGBoost TreeSHAP log-odds contributions (<code className="font-mono text-cool">POST /api/predict/explain-v3</code>).
           </p>
           <p>
-            Class-aware gradient target scoring ensures that vessel detections (<span className="num">P(Iceberg) &lt; 0.5</span>) highlight active metallic corner reflectors rather than vanishing under positive-only class gradients.
+            On local or full-TensorFlow deployments, the optional legacy v1 Grad-CAM module also inspects <code className="font-mono text-cool">conv3_block4_3_conv</code> to produce a localized 10 × 10 attention map for ResNet50 (excluded from slim cloud builds to stay under 512 MB RAM).
           </p>
         </div>
       </section>
@@ -293,7 +306,7 @@ export default function AboutPage() {
               Evaluation dataset boundaries
             </h3>
             <p className="text-sm text-ink-2 leading-relaxed">
-              Cross-validated on Statoil/C-CORE (N=1,604; no independent test set): Hybrid Ensemble (v3) achieves 91.6% overall accuracy via angle-grouped 5-fold CV and accepts 83.9% of chips at 96.8% accuracy above the 0.84 confidence threshold, flagging the rest for human review.
+              Cross-validated on Statoil/C-CORE (N=1,604; no independent test set): Fast 4-Model (v3-lite) reaches 91.83% overall accuracy (97.29% selective at 82.9% coverage) and Hybrid Ensemble (v3) reaches 91.58% (96.81% selective at 83.9% coverage), while Mondrian conformal sets flag ambiguous contacts for analyst review.
             </p>
           </div>
         </div>

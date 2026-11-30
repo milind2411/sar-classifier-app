@@ -89,11 +89,11 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
         id: 'nav-compare',
         category: 'Navigation',
         title: 'Model Comparison [ResNet50 (v1)]',
-        description: 'ResNet50 (v1) deep learning vs. GLCM + XGBoost baseline benchmark',
+        description: 'Open Compare Models tab (ResNet50 v1 vs. GLCM + XGBoost benchmark)',
         shortcut: 'G C',
         keywords: 'compare model xgboost benchmark glcm texture resnet v1',
         action: () => {
-          navigate('/app');
+          navigate('/app?tab=compare');
           onClose();
         },
       },
@@ -101,11 +101,11 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
         id: 'nav-angle',
         category: 'Navigation',
         title: 'Incidence Angle Sweep [ResNet50 (v1)]',
-        description: 'Sensitivity curve across orbital angles (30 deg to 46 deg) using ResNet50 (v1)',
-        shortcut: 'G S',
+        description: 'Open Angle Sweep tab (30° to 46° orbital sensitivity using ResNet50 v1)',
+        shortcut: 'G W',
         keywords: 'angle sweep sensitivity orbital curve geometry resnet v1',
         action: () => {
-          navigate('/app');
+          navigate('/app?tab=sweep');
           onClose();
         },
       },
@@ -232,7 +232,7 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
         action: () => {
           if (chip) {
             handleRunComparison();
-            if (location.pathname !== '/app') navigate('/app');
+            navigate('/app?tab=compare');
             onClose();
           }
         },
@@ -250,7 +250,7 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
         action: () => {
           if (chip) {
             handleGradcam();
-            if (location.pathname !== '/app') navigate('/app');
+            navigate('/app?tab=gradcam');
             onClose();
           }
         },
@@ -268,7 +268,7 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
         action: () => {
           if (chip) {
             handleAngleSweep();
-            if (location.pathname !== '/app') navigate('/app');
+            navigate('/app?tab=sweep');
             onClose();
           }
         },

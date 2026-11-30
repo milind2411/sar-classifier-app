@@ -11,6 +11,7 @@ import {
   loadSampleChip,
   submitPredictionReview,
   subscribeColdStartRetries,
+  setSamplesAvailable,
   COLD_START_MESSAGE,
 } from '../api';
 import {
@@ -120,6 +121,7 @@ export function ChipProvider({ children }) {
 
   const applyModelsMetadata = useCallback((data) => {
     if (!data) return;
+    setSamplesAvailable(data.samples_available);
     setModelsInfo((prev) => ({
       ...prev,
       ...data,
@@ -151,6 +153,7 @@ export function ChipProvider({ children }) {
       setBackendOnline(online);
       if (online) {
         markBackendOnline();
+        setSamplesAvailable(data?.samples_available);
         if (data?.gradcam_available === false) {
           setGradcamAvailable(false);
         } else if (data?.gradcam_available === true) {

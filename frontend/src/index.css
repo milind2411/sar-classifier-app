@@ -112,6 +112,17 @@
     padding: 0 var(--space-md);
   }
 
+  @media (max-width: 24rem) {
+    .btn-primary,
+    .btn-secondary,
+    .btn-quiet {
+      white-space: normal;
+      text-align: center;
+      line-height: 1.25;
+      padding: var(--space-xs) var(--space-md);
+    }
+  }
+
   .chip-canvas-container {
     position: relative;
     width: 300px;

@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import Dropzone from '../components/Dropzone';
 import ChipCanvas from '../components/ChipCanvas';
 import ResultsPanel from '../components/ResultsPanel';
@@ -12,10 +13,32 @@ import { useChip } from '../context/ChipContext';
 import useDocumentTitle from '../hooks/useDocumentTitle';
 import { MODEL_OPTIONS, getModelMeta } from '../data/models';
 
+const VALID_TABS = new Set(['explain_v3', 'gradcam', 'sweep', 'compare', 'telemetry']);
+
 export default function AnalysisPage() {
   useDocumentTitle('Analysis | SAR Classifier');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTabParam = searchParams.get('tab');
   const [reportOpen, setReportOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState('explain_v3'); // 'explain_v3' | 'gradcam' | 'sweep' | 'compare' | 'telemetry'
+  const [activeTab, setActiveTab] = useState(
+    initialTabParam && VALID_TABS.has(initialTabParam) ? initialTabParam : 'explain_v3',
+  );
+
+  useEffect(() => {
+    const tabParam = searchParams.get('tab');
+    if (tabParam && VALID_TABS.has(tabParam)) {
+      setActiveTab(tabParam);
+    }
+  }, [searchParams]);
+
+  const handleSelectTab = (tabId) => {
+    setActiveTab(tabId);
+    if (searchParams.has('tab')) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('tab');
+      setSearchParams(next, { replace: true });
+    }
+  };
 
   const {
     chip,
@@ -445,7 +468,7 @@ export default function AnalysisPage() {
                     type="button"
                     role="tab"
                     aria-selected={activeTab === 'explain_v3'}
-                    onClick={() => setActiveTab('explain_v3')}
+                    onClick={() => handleSelectTab('explain_v3')}
                     className={`px-3.5 py-2 text-xs font-medium border-b-2 transition-colors duration-micro cursor-pointer flex items-center gap-1.5 whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-cool active:translate-y-px disabled:opacity-45 ${activeTab === 'explain_v3'
                       ? 'border-cool text-cool'
                       : 'border-transparent text-muted hover:text-ink'
@@ -462,7 +485,7 @@ export default function AnalysisPage() {
                     type="button"
                     role="tab"
                     aria-selected={activeTab === 'gradcam'}
-                    onClick={() => setActiveTab('gradcam')}
+                    onClick={() => handleSelectTab('gradcam')}
                     className={`px-3.5 py-2 text-xs font-medium border-b-2 transition-colors duration-micro cursor-pointer flex items-center gap-1.5 whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-cool active:translate-y-px disabled:opacity-45 ${activeTab === 'gradcam'
                       ? 'border-cool text-cool'
                       : 'border-transparent text-muted hover:text-ink'
@@ -479,7 +502,7 @@ export default function AnalysisPage() {
                     type="button"
                     role="tab"
                     aria-selected={activeTab === 'sweep'}
-                    onClick={() => setActiveTab('sweep')}
+                    onClick={() => handleSelectTab('sweep')}
                     className={`px-3.5 py-2 text-xs font-medium border-b-2 transition-colors duration-micro cursor-pointer flex items-center gap-1.5 whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-cool active:translate-y-px disabled:opacity-45 ${activeTab === 'sweep'
                       ? 'border-cool text-cool'
                       : 'border-transparent text-muted hover:text-ink'
@@ -496,7 +519,7 @@ export default function AnalysisPage() {
                     type="button"
                     role="tab"
                     aria-selected={activeTab === 'compare'}
-                    onClick={() => setActiveTab('compare')}
+                    onClick={() => handleSelectTab('compare')}
                     className={`px-3.5 py-2 text-xs font-medium border-b-2 transition-colors duration-micro cursor-pointer flex items-center gap-1.5 whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-cool active:translate-y-px disabled:opacity-45 ${activeTab === 'compare'
                       ? 'border-cool text-cool'
                       : 'border-transparent text-muted hover:text-ink'
@@ -513,7 +536,7 @@ export default function AnalysisPage() {
                     type="button"
                     role="tab"
                     aria-selected={activeTab === 'telemetry'}
-                    onClick={() => setActiveTab('telemetry')}
+                    onClick={() => handleSelectTab('telemetry')}
                     className={`px-3.5 py-2 text-xs font-medium border-b-2 transition-colors duration-micro cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${activeTab === 'telemetry'
                       ? 'border-cool text-cool'
                       : 'border-transparent text-muted hover:text-ink'
@@ -566,7 +589,7 @@ export default function AnalysisPage() {
                           </div>
                           <button
                             type="button"
-                            onClick={() => setActiveTab('explain_v3')}
+                            onClick={() => handleSelectTab('explain_v3')}
                             className="btn-primary text-xs"
                           >
                             Open Native v3 Explainability (Eigen-CAM + TreeSHAP)
@@ -609,7 +632,7 @@ export default function AnalysisPage() {
                           currentAngle={chip?.inc_angle}
                         />
                       ) : (
-                      <div className="py-8 text-center space-y-3">
+                        <div className="py-8 text-center space-y-3">
                           <div className="max-w-md mx-auto space-y-1">
                             <h4 className="text-sm font-medium text-ink">
                               Simulate orbital pass geometry (ResNet50 v1)

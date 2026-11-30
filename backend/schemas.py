@@ -270,6 +270,7 @@ class HealthResponse(BaseModel):
     status: str = Field(..., description="System health status ('ok')")
     default_model: Optional[str] = Field(default=None, description="Resolved default inference model ('v3' or 'v2')")
     v3_available: Optional[bool] = Field(default=None, description="True when all v3 ONNX/XGBoost artifacts are present")
+    samples_available: Optional[bool] = Field(default=None, description="True when real sample chip files exist on disk")
     models_loaded: Optional[Dict[str, bool]] = Field(default=None, description="Loaded state for v1, v2, and v3 engines")
 
 
@@ -287,6 +288,7 @@ class V3ModelMetadata(BaseModel):
 class ModelsInfoResponse(BaseModel):
     default_model: str = Field(..., description="Default classification model ('v3', 'v3-lite', or 'v2')")
     available_models: List[str] = Field(default_factory=list, description="Available model versions on disk")
+    samples_available: Optional[bool] = Field(default=None, description="True when real sample chip files exist on disk")
     v3: V3ModelMetadata = Field(..., description="Dynamic metadata and stacking weights read from v3_config.json")
     v3_lite: Optional[V3ModelMetadata] = Field(default=None, description="Dynamic metadata for the 4-model native v3-lite stack")
 

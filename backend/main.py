@@ -219,6 +219,7 @@ def health():
         "status": "ok",
         "default_model": predict_router.resolve_default_model(),
         "v3_available": SARClassifierV3.is_available(),
+        "samples_available": samples_router.are_samples_available(),
         "models_loaded": {
             "v1": SARClassifier._session is not None,
             "v2": SARClassifierV2._sessions is not None,
