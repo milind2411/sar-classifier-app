@@ -18,6 +18,7 @@ import {
 import { getHistory, downloadAuditCsv } from '../api';
 import { useChip } from '../context/ChipContext';
 import useDocumentTitle from '../hooks/useDocumentTitle';
+import BenchmarkTable from '../components/BenchmarkTable';
 
 // Exact verified v3 5-fold nested-CV risk-coverage curve across N=1,604 chips (oof_v3_nested_probs.npy)
 const V3_RISK_COVERAGE_FRONTIER = [
@@ -426,6 +427,11 @@ export default function AnalyticsPage() {
             </ResponsiveContainer>
           </div>
         </div>
+      </motion.div>
+
+      {/* ── Verified Model Benchmark Comparison (v3 / v3-lite Live ONNX vs. Offline v4 CROMA) ── */}
+      <motion.div variants={itemVariants}>
+        <BenchmarkTable />
       </motion.div>
 
       <motion.div variants={itemVariants} className="console-panels grid-cols-2 sm:grid-cols-3 lg:grid-cols-6">

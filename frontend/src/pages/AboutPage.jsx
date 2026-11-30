@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import useDocumentTitle from '../hooks/useDocumentTitle';
+import BenchmarkTable from '../components/BenchmarkTable';
 
 export default function AboutPage() {
   useDocumentTitle('About | SAR Classifier');
@@ -252,6 +253,8 @@ export default function AboutPage() {
             <dd className="text-sm text-muted">Under 50 ms v1 · 160 ms v2 · ~1.5 s v3</dd>
           </div>
         </dl>
+
+        <BenchmarkTable />
       </section>
 
       {/* ── 06. Spatial Explainability ── */}
