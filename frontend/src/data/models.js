@@ -3,7 +3,7 @@
  * Single source of truth for v1, v2, v3, and v3-lite selectors, badges, reports, and history labels.
  */
 
-export const DEFAULT_MODEL = 'v3';
+export const DEFAULT_MODEL = 'v3-lite';
 
 export const DEFAULT_V3_WEIGHTS = {
   convnext_tiny: 0.467994,
@@ -90,7 +90,7 @@ export const MODEL_META = {
   },
 };
 
-export const MODEL_OPTIONS = [MODEL_META.v3, MODEL_META['v3-lite'], MODEL_META.v2, MODEL_META.v1];
+export const MODEL_OPTIONS = [MODEL_META['v3-lite'], MODEL_META.v3, MODEL_META.v2, MODEL_META.v1];
 
 /**
  * Verified strictly angle-free 5-fold `fold_coarse` nested-CV benchmarks (N = 1,604).
@@ -203,5 +203,5 @@ export function getVoteModelMeta(key) {
 export function getReviewThreshold(result, activeModel = DEFAULT_MODEL) {
   if (result?.review_threshold != null) return result.review_threshold;
   const meta = getModelMeta(result?.model_version || activeModel);
-  return meta.defaultReviewThreshold ?? 0.84;
+  return meta.defaultReviewThreshold ?? 0.87;
 }

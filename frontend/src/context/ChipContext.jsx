@@ -103,13 +103,14 @@ export function ChipProvider({ children }) {
       v3: { ...prev.v3, ...(data.v3 || {}) },
       v3_lite: { ...prev.v3_lite, ...(data.v3_lite || {}) },
     }));
-    if (
-      data.default_model === 'v1' ||
-      data.default_model === 'v2' ||
-      data.default_model === 'v3' ||
-      data.default_model === 'v3-lite'
-    ) {
-      setSelectedModel(data.default_model);
+    const available = Array.isArray(data.available_models) ? data.available_models : null;
+    if (available && available.length > 0) {
+      setSelectedModel((prev) => {
+        if (available.includes(prev)) return prev;
+        if (available.includes(DEFAULT_MODEL)) return DEFAULT_MODEL;
+        if (data.default_model && available.includes(data.default_model)) return data.default_model;
+        return available[0];
+      });
     }
   }, []);
 
@@ -241,7 +242,7 @@ export function ChipProvider({ children }) {
       setBackendOnline(true);
       setIsColdStart(false);
     } catch (err) {
-      if (err?.isColdStart) setIsColdStart(true);
+      setIsColdStart(Boolean(err?.isColdStart));
       setError(err.message);
     } finally {
       setLoading(false);

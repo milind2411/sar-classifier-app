@@ -114,22 +114,22 @@ def test_v3_stacking_math_v2_precalibration_and_gating(monkeypatch, tmp_path):
 
         def run(self, _out, feeds):
             arr = next(iter(feeds.values()))
-            assert arr.shape == (8, 75, 75, 3)
+            assert arr.shape == (1, 75, 75, 3)
             assert arr.dtype == np.float32
             if self.fn.startswith("small_f"):
-                return [np.full((8,), 1.0, dtype=np.float32)]
+                return [np.full((1,), 1.0, dtype=np.float32)]
             if self.fn == "convnext.onnx":
-                return [np.full((8,), 2.0, dtype=np.float32)]
+                return [np.full((1,), 2.0, dtype=np.float32)]
             if self.fn == "densenet.onnx":
-                return [np.full((8,), 0.8, dtype=np.float32)]
+                return [np.full((1,), 0.8, dtype=np.float32)]
             if self.fn == "v2_eff.onnx":
                 # mean prob -> logit(p) = 2.0 -> divided by v2 temp 0.8 => z_v2_cal = 2.5
                 p = 1.0 / (1.0 + np.exp(-2.0))
-                return [np.full((8, 1), p, dtype=np.float32)]
+                return [np.full((1, 1), p, dtype=np.float32)]
             if self.fn == "v2_cnn.onnx":
                 # mean prob -> logit(p) = -0.5 -> divided by v2 temp 0.5 => z_v2_cal = -1.0
                 p = 1.0 / (1.0 + np.exp(0.5))
-                return [np.full((8, 1), p, dtype=np.float32)]
+                return [np.full((1, 1), p, dtype=np.float32)]
             raise AssertionError(f"Unexpected ONNX file: {self.fn}")
 
     class _FakeBooster:
@@ -849,5 +849,78 @@ def test_hitl_migration_review_patch_and_csv_export(monkeypatch, tmp_path):
         assert parsed[0]["analyst_notes"].startswith("'=cmd_check")
     finally:
         history.set_db_path(old_db)
+
+
+def test_v3_tta_microbatch_sizes_and_gc_collect(monkeypatch, tmp_path):
+    """Verify V3_TTA_BATCH_SIZE=1/4/8 parity and explicit gc.collect() cleanup after v3 inference."""
+    cfg = _sample_v3_config()
+    _write_stub_v3_dir(tmp_path, cfg)
+    monkeypatch.setattr(inference_v3, "MODELS_DIR", tmp_path)
+    _reset_v3_singleton()
+
+    seen_shapes = []
+    gc_calls = []
+
+    class _FakeInput:
+        name = "sar_image_input"
+
+    class _BatchTrackingSession:
+        def __init__(self, path, *args, **kwargs):
+            self.fn = Path(path).name
+
+        def get_inputs(self):
+            return [_FakeInput()]
+
+        def run(self, _out, feeds):
+            arr = next(iter(feeds.values()))
+            seen_shapes.append((self.fn, arr.shape))
+            bs = int(arr.shape[0])
+            # View-mean sensitive output (depends on pixel mean across each slice) to prove micro-batch parity
+            per_view_mean = arr.mean(axis=(1, 2, 3)).astype(np.float32)
+            if self.fn in ("v2_eff.onnx", "v2_cnn.onnx"):
+                probs = 1.0 / (1.0 + np.exp(-np.clip(per_view_mean * 0.05, -4.0, 4.0)))
+                return [probs.reshape(bs, 1)]
+            return [(per_view_mean * 0.05).reshape(bs)]
+
+    class _FakeBooster:
+        def load_model(self, _path):
+            pass
+
+        def predict(self, _dmat, output_margin=False):
+            return np.array([-0.25], dtype=np.float32)
+
+    monkeypatch.setattr(inference_v3.ort, "InferenceSession", _BatchTrackingSession)
+    monkeypatch.setattr(inference_v3.xgb, "Booster", _FakeBooster)
+    monkeypatch.setattr(inference_v3.gc, "collect", lambda: gc_calls.append(1) or 0)
+
+    try:
+        b1, b2 = _chip_arrays(seed=41)
+        monkeypatch.setenv("V3_PARALLEL_EXEC", "0")
+
+        # Default batch size 1 -> 8 single-view micro-batches per session
+        monkeypatch.delenv("V3_TTA_BATCH_SIZE", raising=False)
+        out_bs1 = SARClassifierV3.predict(b1, b2)
+        convnext_shapes_bs1 = [s for fn, s in seen_shapes if fn == "convnext.onnx"]
+        assert convnext_shapes_bs1 == [(1, 75, 75, 3)] * 8
+        assert len(gc_calls) >= 1
+
+        # Batch size 4 -> 2 micro-batches of 4 with identical numerical outputs
+        seen_shapes.clear()
+        monkeypatch.setenv("V3_TTA_BATCH_SIZE", "4")
+        out_bs4 = SARClassifierV3.predict(b1, b2)
+        assert [s for fn, s in seen_shapes if fn == "convnext.onnx"] == [(4, 75, 75, 3)] * 2
+
+        # Batch size 8 -> 1 batch of 8 with identical numerical outputs
+        seen_shapes.clear()
+        monkeypatch.setenv("V3_TTA_BATCH_SIZE", "8")
+        out_bs8 = SARClassifierV3.predict(b1, b2)
+        assert [s for fn, s in seen_shapes if fn == "convnext.onnx"] == [(8, 75, 75, 3)]
+
+        assert out_bs1["probability_iceberg"] == pytest.approx(out_bs8["probability_iceberg"], abs=1e-6)
+        assert out_bs4["probability_iceberg"] == pytest.approx(out_bs8["probability_iceberg"], abs=1e-6)
+        assert out_bs1["models"]["convnext_tiny"] == pytest.approx(out_bs8["models"]["convnext_tiny"], abs=1e-6)
+    finally:
+        _reset_v3_singleton()
+
 
 
