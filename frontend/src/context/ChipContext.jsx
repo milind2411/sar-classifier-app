@@ -3,7 +3,6 @@ import { useReducedMotion } from 'framer-motion';
 import {
   predict,
   angleSweep,
-  gradcam,
   explainV3,
   compare,
   checkHealth,
@@ -86,11 +85,9 @@ export function ChipProvider({ children }) {
   const [modelMode, setModelMode] = useState('resnet'); // 'resnet' | 'xgboost' | 'compare'
   const [compareResult, setCompareResult] = useState(null); // ModelComparisonOutput
   const [sweepData, setSweepData] = useState([]); // AngleSweepPoint[]
-  const [gradcamData, setGradcamData] = useState(null); // { heatmap, layer_used }
   const [explainV3Data, setExplainV3Data] = useState(null); // ExplainV3Output
 
   const [loading, setLoading] = useState(false);
-  const [gradcamLoading, setGradcamLoading] = useState(false);
   const [explainV3Loading, setExplainV3Loading] = useState(false);
   const [sweepLoading, setSweepLoading] = useState(false);
   const [compareLoading, setCompareLoading] = useState(false);
@@ -100,8 +97,6 @@ export function ChipProvider({ children }) {
   const [backendOnline, setBackendOnline] = useState(null);
   const [isColdStart, setIsColdStart] = useState(false);
   const [coldStartRetrying, setColdStartRetrying] = useState(false);
-  const [gradcamAvailable, setGradcamAvailable] = useState(true);
-  const [gradcamUnavailableReason, setGradcamUnavailableReason] = useState(null);
 
   const markBackendOnline = useCallback(() => {
     setBackendOnline(true);
@@ -130,12 +125,6 @@ export function ChipProvider({ children }) {
       v3_lite: { ...prev.v3_lite, ...(data.v3_lite || {}) },
     }));
     const available = Array.isArray(data.available_models) ? data.available_models : null;
-    if (data.gradcam_available === false || (available && !available.includes('v1'))) {
-      setGradcamAvailable(false);
-    } else if (data.gradcam_available === true) {
-      setGradcamAvailable(true);
-      setGradcamUnavailableReason(null);
-    }
     if (available && available.length > 0) {
       setSelectedModel((prev) => {
         if (available.includes(prev)) return prev;
@@ -155,12 +144,6 @@ export function ChipProvider({ children }) {
       if (online) {
         markBackendOnline();
         setSamplesAvailable(data?.samples_available);
-        if (data?.gradcam_available === false) {
-          setGradcamAvailable(false);
-        } else if (data?.gradcam_available === true) {
-          setGradcamAvailable(true);
-          setGradcamUnavailableReason(null);
-        }
         fetchModels(15_000)
           .then((meta) => {
             if (isMountedRef.current) applyModelsMetadata(meta);
@@ -212,7 +195,6 @@ export function ChipProvider({ children }) {
     setResult(null);
     setCompareResult(null);
     setSweepData([]);
-    setGradcamData(null);
     setExplainV3Data(null);
     setError(null);
   }, []);
@@ -330,32 +312,6 @@ export function ChipProvider({ children }) {
     }
   }, [chip, markBackendOnline]);
 
-  // ── Grad-CAM ──
-  const handleGradcam = useCallback(async () => {
-    if (!chip) return;
-    setGradcamLoading(true);
-    setError(null);
-    try {
-      const diagAngle = chip.inc_angle ?? 39.5;
-      const res = await gradcam(chip.band_1, chip.band_2, diagAngle);
-      setGradcamData(res);
-      markBackendOnline();
-    } catch (err) {
-      if (err?.isFeatureUnavailable || err?.status === 503) {
-        setGradcamAvailable(false);
-        setGradcamUnavailableReason(err.message);
-        markBackendOnline();
-        return;
-      }
-      const coldErr = Boolean(err?.isColdStart);
-      if (coldErr) setBackendOnline(false);
-      setIsColdStart(coldErr);
-      setError(`Grad-CAM: ${err.message}`);
-    } finally {
-      setGradcamLoading(false);
-    }
-  }, [chip, markBackendOnline]);
-
   // ── Native v3 Explainability (TreeSHAP + ONNX Eigen-CAM) ──
   const handleExplainV3 = useCallback(async (options = {}) => {
     if (!chip) return;
@@ -433,7 +389,6 @@ export function ChipProvider({ children }) {
   // ── Unified Comprehensive Full Analysis Pipeline (strictly sequential for 512 MB hosting) ──
   const handleExecuteFullPipeline = useCallback(async () => {
     if (!chip) return;
-    const runLegacyGradcam = gradcamAvailable !== false;
     setFullPipelineLoading(true);
     setError(null);
     try {
@@ -465,24 +420,6 @@ export function ChipProvider({ children }) {
       setCompareResult(compRes);
       setCompareLoading(false);
 
-      // 5. Optional legacy TensorFlow Grad-CAM (skipped when disabled)
-      if (runLegacyGradcam) {
-        setGradcamLoading(true);
-        try {
-          const gradcamRes = await gradcam(chip.band_1, chip.band_2, diagAngle);
-          setGradcamData(gradcamRes);
-        } catch (gcErr) {
-          if (gcErr?.isFeatureUnavailable || gcErr?.status === 503) {
-            setGradcamAvailable(false);
-            setGradcamUnavailableReason(gcErr.message);
-          } else {
-            throw gcErr;
-          }
-        } finally {
-          setGradcamLoading(false);
-        }
-      }
-
       markBackendOnline();
     } catch (err) {
       const coldErr = Boolean(err?.isColdStart);
@@ -495,9 +432,8 @@ export function ChipProvider({ children }) {
       setExplainV3Loading(false);
       setSweepLoading(false);
       setCompareLoading(false);
-      setGradcamLoading(false);
     }
-  }, [chip, selectedModel, gradcamAvailable, markBackendOnline]);
+  }, [chip, selectedModel, markBackendOnline]);
 
   // ── Export Classification Report ──
   const handleExportReport = useCallback(() => {
@@ -537,14 +473,20 @@ export function ChipProvider({ children }) {
       }
     }
 
-    // Grad-CAM summary
-    let gradcamSummaryStr = 'Not Computed (Run Grad-CAM first)';
-    if (gradcamData) {
-      let maxVal = 0;
-      for (let r of gradcamData.heatmap) {
-        for (let v of r) if (v > maxVal) maxVal = v;
-      }
-      gradcamSummaryStr = `Target Layer: ${gradcamData.layer_used || 'conv3_block4_3_conv'} | Peak Spatial Attention: ${(maxVal * 100).toFixed(1)}%`;
+    // Native v3 Explainability summary (Eigen-CAM + TreeSHAP)
+    let explainV3SummaryStr = 'Not Evaluated (Run Native v3 Explainability first)';
+    if (explainV3Data?.eigencam) {
+      const focusPct = explainV3Data.eigencam.active_focus_pct;
+      const meanPct = explainV3Data.eigencam.mean_activation_pct;
+      const rawLogit = explainV3Data.eigencam.convnext_raw_logit;
+      const margin = explainV3Data.tree_shap?.raw_margin;
+      const parts = [
+        focusPct != null ? `Active Focus: ${Number(focusPct).toFixed(1)}%` : null,
+        meanPct != null ? `Mean Activation: ${Number(meanPct).toFixed(1)}%` : null,
+        rawLogit != null ? `ConvNeXt Logit: ${rawLogit >= 0 ? '+' : ''}${Number(rawLogit).toFixed(3)}` : null,
+        margin != null ? `TreeSHAP Margin: ${margin >= 0 ? '+' : ''}${Number(margin).toFixed(3)}` : null,
+      ].filter(Boolean);
+      explainV3SummaryStr = parts.length > 0 ? parts.join(' | ') : 'Eigen-CAM + TreeSHAP computed';
     }
 
     const telemetry = result?.telemetry || compareResult?.telemetry;
@@ -617,9 +559,9 @@ ${Object.entries(result.models).map(([name, m]) => `* ${name.padEnd(18)}: P(Iceb
 * Decision Threshold: 50.0%
 
 --------------------------------------------------------------------------------
-3. GRAD-CAM SPATIAL ATTRIBUTION
+3. NATIVE V3 EXPLAINABILITY (EIGEN-CAM + TREESHAP)
 --------------------------------------------------------------------------------
-* Grad-CAM Status   : ${gradcamSummaryStr}
+* Attribution Status: ${explainV3SummaryStr}
 * Physical Context  : ${isIceberg
         ? 'Distributed volumetric scattering and irregular boundary attenuation characteristic of sea ice.'
         : 'Concentrated double-bounce corner reflection from metallic vessel superstructure and vertical bulkheads.'
@@ -646,7 +588,7 @@ END OF REPORT — SAR-VISION ATR ANALYSIS
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
-  }, [chip, result, sweepData, gradcamData, compareResult]);
+  }, [chip, result, sweepData, explainV3Data, compareResult]);
 
   const value = {
     chip,
@@ -666,13 +608,10 @@ END OF REPORT — SAR-VISION ATR ANALYSIS
     setCompareResult,
     sweepData,
     setSweepData,
-    gradcamData,
-    setGradcamData,
     explainV3Data,
     setExplainV3Data,
     loading,
     setLoading,
-    gradcamLoading,
     explainV3Loading,
     sweepLoading,
     compareLoading,
@@ -683,11 +622,8 @@ END OF REPORT — SAR-VISION ATR ANALYSIS
     backendOnline,
     isColdStart,
     coldStartRetrying,
-    gradcamAvailable,
-    gradcamUnavailableReason,
     handleClassify,
     handleRunComparison,
-    handleGradcam,
     handleExplainV3,
     handleReviewPrediction,
     handleAngleSweep,

@@ -3,7 +3,6 @@ import { useSearchParams } from 'react-router-dom';
 import Dropzone from '../components/Dropzone';
 import ChipCanvas from '../components/ChipCanvas';
 import ResultsPanel from '../components/ResultsPanel';
-import GradCamPanel from '../components/GradCamPanel';
 import ExplainV3Panel from '../components/ExplainV3Panel';
 import ModelComparisonPanel from '../components/ModelComparisonPanel';
 import AngleSensitivityChart from '../components/AngleSensitivityChart';
@@ -14,7 +13,7 @@ import useDocumentTitle from '../hooks/useDocumentTitle';
 import { MODEL_OPTIONS, getModelMeta } from '../data/models';
 import { hasCachedExplainV3 } from '../api';
 
-const VALID_TABS = new Set(['explain_v3', 'gradcam', 'sweep', 'compare', 'telemetry']);
+const VALID_TABS = new Set(['explain_v3', 'sweep', 'compare', 'telemetry']);
 
 export default function AnalysisPage() {
   useDocumentTitle('Analysis | SAR Classifier');
@@ -27,8 +26,8 @@ export default function AnalysisPage() {
 
   useEffect(() => {
     const tabParam = searchParams.get('tab');
-    if (tabParam && VALID_TABS.has(tabParam)) {
-      setActiveTab(tabParam);
+    if (tabParam) {
+      setActiveTab(VALID_TABS.has(tabParam) ? tabParam : 'explain_v3');
     }
   }, [searchParams]);
 
@@ -50,22 +49,16 @@ export default function AnalysisPage() {
     backendOnline,
     isColdStart,
     coldStartRetrying,
-    gradcamAvailable,
-    gradcamUnavailableReason,
     compareResult,
     sweepData,
-    gradcamData,
-    setGradcamData,
     explainV3Data,
     setExplainV3Data,
     handleClassify,
-    handleGradcam,
     handleExplainV3,
     handleAngleSweep,
     handleRunComparison,
     handleExecuteFullPipeline,
     handleExportReport,
-    gradcamLoading,
     explainV3Loading,
     sweepLoading,
     compareLoading,
@@ -500,23 +493,6 @@ export default function AnalysisPage() {
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={activeTab === 'gradcam'}
-                    onClick={() => handleSelectTab('gradcam')}
-                    className={`px-3.5 py-2 text-xs font-medium border-b-2 transition-colors duration-micro cursor-pointer flex items-center gap-1.5 whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-cool active:translate-y-px disabled:opacity-45 ${activeTab === 'gradcam'
-                      ? 'border-cool text-cool'
-                      : 'border-transparent text-muted hover:text-ink'
-                      }`}
-                  >
-                    <span>Grad-CAM</span>
-                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-paper-2 border border-rule text-muted">
-                      {gradcamAvailable === false ? 'disabled' : 'v1'}
-                    </span>
-                    {gradcamData && <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-ok" />}
-                  </button>
-
-                  <button
-                    type="button"
-                    role="tab"
                     aria-selected={activeTab === 'sweep'}
                     onClick={() => handleSelectTab('sweep')}
                     className={`px-3.5 py-2 text-xs font-medium border-b-2 transition-colors duration-micro cursor-pointer flex items-center gap-1.5 whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-cool active:translate-y-px disabled:opacity-45 ${activeTab === 'sweep'
@@ -572,66 +548,6 @@ export default function AnalysisPage() {
                       onCompute={handleExplainV3}
                       onReset={() => setExplainV3Data(null)}
                     />
-                  )}
-
-                  {activeTab === 'gradcam' && (
-                    <div className="space-y-4">
-                      <div className="p-3 rounded-pill bg-paper-3 border border-rule text-xs text-muted flex items-center justify-between flex-wrap gap-2">
-                        <span>
-                          <strong className="text-ink-2 font-medium">ResNet50 (v1) only:</strong> Grad-CAM spatial attribution runs on the v1 ResNet50 model.
-                        </span>
-                        <code className="font-mono text-cool">conv3_block4_3_conv</code>
-                      </div>
-                      {gradcamData ? (
-                        <GradCamPanel
-                          heatmap={gradcamData.heatmap}
-                          band1={chip.band_1}
-                          band2={chip.band_2}
-                          layerName={gradcamData.layer_used}
-                          predictedClass={result?.predicted_class || 'ship'}
-                          confidence={result?.confidence || 0.99}
-                          onClose={() => setGradcamData(null)}
-                        />
-                      ) : gradcamAvailable === false ? (
-                        <div className="p-6 rounded-md bg-paper-3 border border-rule text-center space-y-3">
-                          <div className="max-w-lg mx-auto space-y-1.5">
-                            <h4 className="text-sm font-medium text-ink">
-                              Legacy Grad-CAM (v1) is disabled on lightweight cloud hosting
-                            </h4>
-                            <p className="text-xs text-muted leading-relaxed">
-                              {gradcamUnavailableReason ||
-                                'Optional TensorFlow/Keras Grad-CAM is excluded from slim production deployments so ONNX inference stays lightweight. Use Native v3 Explainability for ONNX ConvNeXt Eigen-CAM spatial heatmaps and 58-feature XGBoost TreeSHAP attribution.'}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleSelectTab('explain_v3')}
-                            className="btn-primary text-xs"
-                          >
-                            Open Native v3 Explainability (Eigen-CAM + TreeSHAP)
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="py-8 text-center space-y-3">
-                          <div className="max-w-md mx-auto space-y-1">
-                            <h4 className="text-sm font-medium text-ink">
-                              Inspect AI attention map (ResNet50 v1)
-                            </h4>
-                            <p className="text-xs text-muted leading-relaxed">
-                              Computes gradient-weighted class activation mapping on ResNet50 (v1) to check whether focus centers on metallic vessel scatterers or ocean clutter.
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={handleGradcam}
-                            disabled={gradcamLoading}
-                            className="btn-primary text-xs"
-                          >
-                            {gradcamLoading ? 'Computing heatmap…' : 'Generate attention map'}
-                          </button>
-                        </div>
-                      )}
-                    </div>
                   )}
 
                   {activeTab === 'sweep' && (
@@ -795,7 +711,7 @@ export default function AnalysisPage() {
           result={result}
           chip={chip}
           compareResult={compareResult}
-          gradcamData={gradcamData}
+          explainV3Data={explainV3Data}
           onDownloadTextReport={handleExportReport}
           onClose={() => setReportOpen(false)}
         />

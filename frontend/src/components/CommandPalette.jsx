@@ -14,7 +14,6 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
     sampleDatasets,
     handleClassify,
     handleRunComparison,
-    handleGradcam,
     handleAngleSweep,
     handleExportReport,
     result,
@@ -238,24 +237,6 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
         },
       },
       {
-        id: 'action-gradcam',
-        category: 'Actions',
-        title: 'Generate Grad-CAM Attention Map [ResNet50 (v1)]',
-        description: chip
-          ? 'Compute spatial attribution heatmap on ResNet50 (v1) conv3_block4_3_conv'
-          : 'Requires a chip to be loaded first',
-        disabled: !chip,
-        shortcut: 'XAI',
-        keywords: 'gradcam explainability heatmap attention xai explain resnet v1',
-        action: () => {
-          if (chip) {
-            handleGradcam();
-            navigate('/app?tab=gradcam');
-            onClose();
-          }
-        },
-      },
-      {
         id: 'action-sweep',
         category: 'Actions',
         title: 'Run Incidence Angle Sweep [ResNet50 (v1)]',
@@ -315,7 +296,6 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
     navigate,
     handleClassify,
     handleRunComparison,
-    handleGradcam,
     handleAngleSweep,
     handleExportReport,
     onClose,

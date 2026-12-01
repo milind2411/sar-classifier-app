@@ -28,7 +28,7 @@ export default function ExecutiveReportModal({
   chip,
   result,
   compareResult,
-  gradcamData,
+  explainV3Data,
   onDownloadTextReport,
 }) {
   const shouldReduceMotion = useReducedMotion();
@@ -47,63 +47,33 @@ export default function ExecutiveReportModal({
 
   useEffect(() => {
     if (!isOpen || !chip || !canvasRef.current) return;
-    const canvas = canvasRef.current;
-    const ctx = canvas.getContext('2d');
     const width = 75;
     const height = 75;
-    canvas.width = width;
-    canvas.height = height;
-
     const rNorm = normalizeToUint8(chip.band_1);
     const gNorm = normalizeToUint8(chip.band_2);
     const bNorm = chip.band_1.flat().map((_, idx) => Math.round((rNorm[idx] + gNorm[idx]) / 2));
 
-    const imgData = ctx.createImageData(width, height);
-    for (let i = 0; i < 75 * 75; i++) {
-      const pIdx = i * 4;
-      imgData.data[pIdx] = rNorm[i];
-      imgData.data[pIdx + 1] = gNorm[i];
-      imgData.data[pIdx + 2] = bNorm[i];
-      imgData.data[pIdx + 3] = 255;
-    }
-    ctx.putImageData(imgData, 0, 0);
-  }, [isOpen, chip]);
-
-  useEffect(() => {
-    if (!isOpen || !gradcamData?.heatmap || !camCanvasRef.current) return;
-    const canvas = camCanvasRef.current;
-    const ctx = canvas.getContext('2d');
-    canvas.width = 75;
-    canvas.height = 75;
-
-    const heatmap = gradcamData.heatmap;
-    const imgData = ctx.createImageData(75, 75);
-    for (let y = 0; y < 75; y++) {
-      for (let x = 0; x < 75; x++) {
-        const val = heatmap[y]?.[x] ?? 0;
-        const pIdx = (y * 75 + x) * 4;
-        let r = 0, g = 0, b = 0;
-        if (val < 0.25) {
-          b = Math.round(val * 4 * 255);
-        } else if (val < 0.5) {
-          b = 255;
-          g = Math.round((val - 0.25) * 4 * 255);
-        } else if (val < 0.75) {
-          g = 255;
-          b = Math.round((1 - (val - 0.5) * 4) * 255);
-          r = Math.round((val - 0.5) * 4 * 255);
-        } else {
-          r = 255;
-          g = Math.round((1 - (val - 0.75) * 4) * 255);
-        }
-        imgData.data[pIdx] = r;
-        imgData.data[pIdx + 1] = g;
-        imgData.data[pIdx + 2] = b;
-        imgData.data[pIdx + 3] = Math.round(val * 230 + 25);
+    const drawBase = (canvas) => {
+      if (!canvas) return;
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      const imgData = ctx.createImageData(width, height);
+      for (let i = 0; i < width * height; i++) {
+        const pIdx = i * 4;
+        imgData.data[pIdx] = rNorm[i];
+        imgData.data[pIdx + 1] = gNorm[i];
+        imgData.data[pIdx + 2] = bNorm[i];
+        imgData.data[pIdx + 3] = 255;
       }
+      ctx.putImageData(imgData, 0, 0);
+    };
+
+    drawBase(canvasRef.current);
+    if (explainV3Data?.eigencam?.overlay_png_base64) {
+      drawBase(camCanvasRef.current);
     }
-    ctx.putImageData(imgData, 0, 0);
-  }, [isOpen, gradcamData]);
+  }, [isOpen, chip, explainV3Data]);
 
   if (!isOpen) return null;
 
@@ -217,30 +187,38 @@ export default function ExecutiveReportModal({
 
             <div className="bg-paper-3 border border-rule rounded-md p-3 flex flex-col items-center justify-center print:border-black print:bg-white">
               <span className="text-xs font-medium text-muted mb-2 print:text-black">
-                Spatial Attention (Grad-CAM)
+                Spatial Attention (Eigen-CAM v3)
               </span>
               <div className="w-[180px] h-[180px] border border-rule-2 rounded-md overflow-hidden relative bg-paper print:border-black flex items-center justify-center">
-                {gradcamData?.heatmap ? (
-                  <canvas
-                    ref={camCanvasRef}
-                    role="img"
-                    aria-label={`Grad-CAM spatial attention activation map, layer ${gradcamData?.layer_used || 'conv'}, predicted ${result?.predicted_class || 'target'}`}
-                    className="w-full h-full"
-                    style={{ imageRendering: 'pixelated' }}
-                  />
+                {explainV3Data?.eigencam?.overlay_png_base64 ? (
+                  <>
+                    <canvas
+                      ref={camCanvasRef}
+                      role="img"
+                      aria-label={`SAR base composite under Eigen-CAM spatial attention map, predicted ${result?.predicted_class || 'target'}`}
+                      className="w-full h-full block"
+                      style={{ imageRendering: 'pixelated' }}
+                    />
+                    <img
+                      src={explainV3Data.eigencam.overlay_png_base64}
+                      alt={`ConvNeXt-Tiny Eigen-CAM spatial focus for predicted ${result?.predicted_class || 'target'}`}
+                      className="absolute inset-0 w-full h-full pointer-events-none"
+                      style={{ imageRendering: 'bilinear', opacity: 0.85 }}
+                    />
+                  </>
                 ) : (
                   <div className="p-3 text-center text-xs text-muted print:text-black">
-                    Grad-CAM activation not generated for this session
+                    Eigen-CAM activation not generated for this session
                   </div>
                 )}
-                {gradcamData?.layer_used && (
+                {explainV3Data?.eigencam?.spatial_shape && (
                   <span className="absolute bottom-1 right-1 bg-paper/85 font-mono text-[11px] px-1.5 py-0.5 rounded text-cool border border-rule">
-                    {gradcamData.layer_used}
+                    {`${explainV3Data.eigencam.spatial_shape[2]}x${explainV3Data.eigencam.spatial_shape[3]} -> 75x75`}
                   </span>
                 )}
               </div>
               <div className="mt-2 text-center text-xs text-muted print:text-black">
-                Feature layer salience footprint
+                ConvNeXt-Tiny ONNX rank-1 SVD salience
               </div>
             </div>
 
