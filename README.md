@@ -74,6 +74,25 @@ Evaluated via strictly incidence-angle-grouped 5-fold `fold_coarse` nested cross
 - **Class-Conditional Mondrian Conformal Prediction:** Uses split conformal quantiles calibrated separately by class (`alpha_iceberg = 0.02`, `alpha_ship = 0.05`) in [`backend/conformal.py`](backend/conformal.py) to emit mathematically grounded prediction sets (`{Ship}`, `{Iceberg}`, `{Ship, Iceberg}`, or `{}`). On nested CV, `v3-lite` achieves `98.14%` iceberg / `95.18%` ship (`96.57%` overall) empirical coverage with `86.47%` singleton rate (`1.135` avg set size).
 - **Optional Legacy Grad-CAM:** Full local/TensorFlow installs can inspect ResNet50 `v1` gradients at `conv3_block4_3_conv` (`10×10` grid, chosen over the coarse `3×3` final conv block). Slim production deploys gracefully omit TensorFlow and return a structured HTTP `503` directing callers to Eigen-CAM + TreeSHAP.
 
+<table>
+  <tr>
+    <th width="50%">Surface Vessel Preset (Simulated SAR Demo)</th>
+    <th width="50%">Glacial Iceberg Preset (Simulated SAR Demo)</th>
+  </tr>
+  <tr>
+    <td>
+      <img src="docs/screenshots/explain-v3-ship.png" alt="Native v3 Explainability on simulated vessel chip showing ConvNeXt-Tiny Eigen-CAM stats and XGBoost TreeSHAP drivers" width="100%" />
+    </td>
+    <td>
+      <img src="docs/screenshots/explain-v3-iceberg.png" alt="Native v3 Explainability on simulated iceberg chip showing warm Eigen-CAM overlay hotspot and XGBoost TreeSHAP drivers" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td align="center"><sub><strong>Ship Signature:</strong> ConvNeXt logit <code>-3.258</code> · Active focus <code>36.0%</code> · Mean activation <code>40.1%</code> · TreeSHAP margin <code>-4.348</code></sub></td>
+    <td align="center"><sub><strong>Iceberg Signature:</strong> ConvNeXt logit <code>+1.826</code> · Active focus <code>24.7%</code> · Mean activation <code>31.0%</code> · TreeSHAP margin <code>+2.703</code></sub></td>
+  </tr>
+</table>
+
 ---
 
 ## Key Capabilities
