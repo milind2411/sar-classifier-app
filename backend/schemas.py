@@ -91,6 +91,8 @@ class EigenCamOutput(BaseModel):
     layer_used: str = Field(..., description="Intermediate ConvNeXt ONNX tensor tapped for spatial SVD.")
     convnext_raw_logit: Optional[float] = Field(default=None, description="ConvNeXt unflipped logit on raw mean composite.")
     spatial_shape: Optional[List[int]] = Field(default=None, description="Extracted pre-GAP feature tensor shape (N, C, H, W).")
+    active_focus_pct: Optional[float] = Field(default=None, description="Percentage of normalized [0, 1] Eigen-CAM pixels >= 0.5.")
+    mean_activation_pct: Optional[float] = Field(default=None, description="Mean intensity of normalized [0, 1] Eigen-CAM heatmap (%).")
     latency_ms: float = Field(..., description="ONNX Eigen-CAM execution time in milliseconds.")
 
 

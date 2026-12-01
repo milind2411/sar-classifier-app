@@ -82,7 +82,7 @@ def _get_xgb_booster() -> xgb.Booster:
 
 
 def compute_eigencam_from_spatial(spatial_chw: np.ndarray, target_size: int = CHIP_SIZE) -> np.ndarray:
-    """Compute sign-aligned rank-1 SVD Eigen-CAM from a (C, H, W) tensor and upsample to target_size."""
+    """Compute sign-aligned centered rank-1 SVD Eigen-CAM from a (C, H, W) tensor and upsample to target_size."""
     acts = np.asarray(spatial_chw, dtype=np.float64)
     if acts.ndim != 3:
         raise ValueError(f"Expected 3D spatial activation (C, H, W), got shape {acts.shape}")
@@ -92,12 +92,22 @@ def compute_eigencam_from_spatial(spatial_chw: np.ndarray, target_size: int = CH
     if not np.any(mat):
         return np.zeros((target_size, target_size), dtype=np.float32)
 
-    u, s, vt = np.linalg.svd(mat, full_matrices=False)
-    proj = s[0] * vt[0, :]
+    # Center per-channel spatial mean (standard Eigen-CAM PCA) so DC offsets don't saturate background cells.
+    # For signed residual backbones like ConvNeXt, align eigenvector sign using L2 activation energy rather than signed mean.
+    l2_energy = (mat ** 2).mean(axis=0)
+    centered = mat - mat.mean(axis=1, keepdims=True)
+    if np.any(centered):
+        u, s, vt = np.linalg.svd(centered, full_matrices=False)
+        proj = s[0] * vt[0, :]
+        energy_ref = l2_energy - l2_energy.mean()
+    else:
+        u, s, vt = np.linalg.svd(mat, full_matrices=False)
+        proj = s[0] * vt[0, :]
+        energy_ref = l2_energy
 
-    # Align SVD eigenvector polarity with dominant mean activation energy
-    mean_energy = mat.mean(axis=0)
-    score = float(np.dot(proj, mean_energy))
+    score = float(np.dot(proj, energy_ref))
+    if abs(score) <= 1e-12:
+        score = float(np.dot(proj, mat.mean(axis=0)))
     if score < 0.0 or (abs(score) <= 1e-12 and float(u[:, 0].sum()) < 0.0):
         proj = -proj
 
@@ -217,6 +227,8 @@ class ExplainV3Service:
 
         heatmap_75 = compute_eigencam_from_spatial(spatial_arr[0], target_size=CHIP_SIZE)
         overlay_png_base64 = encode_heatmap_overlay_png(heatmap_75)
+        active_focus_pct = round(float(np.mean(heatmap_75 >= 0.5) * 100.0), 2)
+        mean_activation_pct = round(float(np.mean(heatmap_75) * 100.0), 2)
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
         return {
@@ -225,6 +237,8 @@ class ExplainV3Service:
             "layer_used": layer_used,
             "convnext_raw_logit": float(np.asarray(raw_logit, dtype=np.float64).reshape(-1)[0]),
             "spatial_shape": [int(d) for d in spatial_arr.shape],
+            "active_focus_pct": active_focus_pct,
+            "mean_activation_pct": mean_activation_pct,
             "latency_ms": latency_ms,
         }
 

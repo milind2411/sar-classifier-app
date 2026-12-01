@@ -12,6 +12,61 @@ function formatFeatureName(raw) {
     .replace(/\bpbr\b/gi, 'PBR');
 }
 
+export function computeEigenCamStats(eigencam) {
+  const hm = eigencam?.heatmap;
+  const flat = [];
+  if (Array.isArray(hm)) {
+    for (const entry of hm) {
+      if (Array.isArray(entry)) {
+        for (const v of entry) {
+          const num = Number(v);
+          if (Number.isFinite(num)) flat.push(num);
+        }
+      } else {
+        const num = Number(entry);
+        if (Number.isFinite(num)) flat.push(num);
+      }
+    }
+  }
+
+  if (flat.length > 0) {
+    let rawMax = 0;
+    for (const v of flat) {
+      if (v > rawMax) rawMax = v;
+    }
+    const scale = rawMax > 1.001 ? 1 / rawMax : 1;
+    let max = 0;
+    let sum = 0;
+    let hot = 0;
+    for (const v of flat) {
+      const norm = Math.max(0, Math.min(1, v * scale));
+      if (norm > max) max = norm;
+      if (norm >= 0.5) hot += 1;
+      sum += norm;
+    }
+    const mean = sum / flat.length;
+    return {
+      max,
+      mean,
+      meanPct: mean * 100,
+      hotspotPct: (hot / flat.length) * 100,
+    };
+  }
+
+  const backendFocus = Number(eigencam?.active_focus_pct);
+  const backendMeanPct = Number(eigencam?.mean_activation_pct);
+  if (Number.isFinite(backendFocus) && Number.isFinite(backendMeanPct)) {
+    return {
+      max: backendMeanPct > 0 ? 1 : 0,
+      mean: backendMeanPct / 100,
+      meanPct: backendMeanPct,
+      hotspotPct: backendFocus,
+    };
+  }
+
+  return { max: 0, mean: 0, meanPct: 0, hotspotPct: 0 };
+}
+
 export default function ExplainV3Panel({
   explainData,
   band1,
@@ -43,27 +98,7 @@ export default function ExplainV3Panel({
     }
   }, [band1, band2, explainData]);
 
-  const camStats = useMemo(() => {
-    const hm = explainData?.eigencam?.heatmap;
-    if (!Array.isArray(hm) || hm.length === 0) return { max: 0, mean: 0, hotspotPct: 0 };
-    let max = 0;
-    let sum = 0;
-    let hot = 0;
-    let n = 0;
-    for (const row of hm) {
-      for (const v of row) {
-        if (v > max) max = v;
-        if (v >= 0.5) hot++;
-        sum += v;
-        n++;
-      }
-    }
-    return {
-      max,
-      mean: n > 0 ? sum / n : 0,
-      hotspotPct: n > 0 ? (hot / n) * 100 : 0,
-    };
-  }, [explainData]);
+  const camStats = useMemo(() => computeEigenCamStats(explainData?.eigencam), [explainData]);
 
   const shapBars = useMemo(() => {
     const ts = explainData?.tree_shap;
@@ -148,9 +183,9 @@ export default function ExplainV3Panel({
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
         {/* Left: ONNX Eigen-CAM Radar Overlay */}
-        <div className="bg-paper-3 border border-rule rounded-md p-4 space-y-3">
+        <div className="bg-paper-3 border border-rule rounded-md p-4 space-y-3 min-w-0">
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div>
+            <div className="min-w-0">
               <h4 className="text-sm font-medium text-ink">ConvNeXt-Tiny Eigen-CAM</h4>
               <p className="text-[11px] text-muted font-mono truncate max-w-[260px]" title={eigencam.layer_used}>
                 Rank-1 SVD ({eigencam.spatial_shape ? `${eigencam.spatial_shape[2]}x${eigencam.spatial_shape[3]} -> 75x75` : '4x4 -> 75x75'})
@@ -175,8 +210,8 @@ export default function ExplainV3Panel({
             </div>
           </div>
 
-          <div className="flex flex-col sm:flex-row items-center gap-4">
-            <div className="relative w-[200px] h-[200px] rounded-md border border-rule-2 bg-paper overflow-hidden shrink-0">
+          <div className="flex flex-col sm:flex-row xl:flex-col items-center xl:items-stretch gap-4 min-w-0">
+            <div className="relative w-[200px] h-[200px] rounded-md border border-rule-2 bg-paper overflow-hidden shrink-0 mx-auto sm:mx-0 xl:mx-auto">
               <canvas
                 ref={baseCanvasRef}
                 width={200}
@@ -202,7 +237,7 @@ export default function ExplainV3Panel({
               )}
             </div>
 
-            <div className="flex-1 w-full space-y-2.5 text-xs">
+            <div className="min-w-0 flex-1 w-full space-y-2.5 text-xs">
               <div>
                 <div className="flex justify-between text-muted mb-1">
                   <label htmlFor="eigencam-opacity">Overlay opacity</label>
@@ -220,21 +255,21 @@ export default function ExplainV3Panel({
                 />
               </div>
 
-              <dl className="grid grid-cols-2 gap-2 m-0">
-                <div className="p-2 rounded bg-paper-2 border border-rule">
-                  <dt className="text-[11px] text-muted">Active focus area</dt>
+              <dl className="grid grid-cols-2 gap-2 m-0 min-w-0">
+                <div className="min-w-0 p-2.5 rounded bg-paper-2 border border-rule">
+                  <dt className="text-[11px] text-muted leading-snug break-words">Active focus area</dt>
                   <dd className="num text-sm font-semibold text-ink mt-0.5">
                     {camStats.hotspotPct.toFixed(1)}%
                   </dd>
                 </div>
-                <div className="p-2 rounded bg-paper-2 border border-rule">
-                  <dt className="text-[11px] text-muted">Mean activation</dt>
+                <div className="min-w-0 p-2.5 rounded bg-paper-2 border border-rule">
+                  <dt className="text-[11px] text-muted leading-snug break-words">Mean activation</dt>
                   <dd className="num text-sm font-semibold text-cool mt-0.5">
-                    {(camStats.mean * 100).toFixed(1)}%
+                    {camStats.meanPct.toFixed(1)}%
                   </dd>
                 </div>
-                <div className="p-2 rounded bg-paper-2 border border-rule col-span-2">
-                  <dt className="text-[11px] text-muted">ConvNeXt raw logit</dt>
+                <div className="min-w-0 p-2.5 rounded bg-paper-2 border border-rule col-span-2">
+                  <dt className="text-[11px] text-muted leading-snug break-words">ConvNeXt raw logit</dt>
                   <dd className="num text-sm font-mono text-ink mt-0.5">
                     {eigencam.convnext_raw_logit != null
                       ? `${eigencam.convnext_raw_logit >= 0 ? '+' : ''}${eigencam.convnext_raw_logit.toFixed(3)}`
