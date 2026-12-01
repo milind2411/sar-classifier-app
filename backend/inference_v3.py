@@ -33,6 +33,7 @@ from inference_v2 import CLIP, SARClassifierV2, _logit, _sigmoid
 from ort_utils import (
     create_ort_session,
     get_tta_batch_size,
+    get_v3_lite_tta_views,
     is_low_memory_mode,
     release_memory,
     run_session_microbatched,
@@ -79,6 +80,14 @@ def _get_inference_semaphore() -> threading.BoundedSemaphore:
                 _INFERENCE_SEMAPHORE = threading.BoundedSemaphore(limit)
                 _SEMAPHORE_LIMIT = limit
     return _INFERENCE_SEMAPHORE
+
+
+def _slice_tta_views(composite: np.ndarray, max_views: int) -> np.ndarray:
+    """Return up to max_views contiguous NHWC D4 TTA views from canonical 8-view ordering."""
+    all_views = tta_views(composite)
+    if max_views >= len(all_views):
+        return all_views
+    return np.ascontiguousarray(all_views[:max_views], dtype=np.float32)
 
 
 def build_raw_mean_composite(raw_band_1, raw_band_2) -> np.ndarray:
@@ -418,6 +427,7 @@ class SARClassifierV3:
             "no",
             "off",
         )
+        tta_limit = get_v3_lite_tta_views() if is_lite else 8
 
         with _get_inference_semaphore():
             raw_views = None
@@ -425,8 +435,8 @@ class SARClassifierV3:
             lee7_views = None
             try:
                 if parallel_enabled:
-                    raw_views = tta_views(build_raw_mean_composite(band_1, band_2))
-                    hybrid_views = tta_views(build_hybrid_power_composite(band_1, band_2))
+                    raw_views = _slice_tta_views(build_raw_mean_composite(band_1, band_2), tta_limit)
+                    hybrid_views = _slice_tta_views(build_hybrid_power_composite(band_1, band_2), tta_limit)
                     lee7_views = None if is_lite else process_chip_v2(band_1, band_2)
 
                     executor = _get_parallel_executor()
@@ -461,7 +471,7 @@ class SARClassifierV3:
                         name: fut.result() for name, fut in futures.items()
                     }
                 else:
-                    raw_views = tta_views(build_raw_mean_composite(band_1, band_2))
+                    raw_views = _slice_tta_views(build_raw_mean_composite(band_1, band_2), tta_limit)
                     level1_raw = {
                         "small_cnn_raw": cls._run_logit_onnx_group(sessions["small_cnn_raw"], raw_views),
                         "convnext_tiny": cls._run_logit_onnx_group(sessions["convnext_tiny"], raw_views),
@@ -469,7 +479,7 @@ class SARClassifierV3:
                     del raw_views
                     raw_views = None
 
-                    hybrid_views = tta_views(build_hybrid_power_composite(band_1, band_2))
+                    hybrid_views = _slice_tta_views(build_hybrid_power_composite(band_1, band_2), tta_limit)
                     level1_raw["densenet121_crop45"] = cls._run_logit_onnx_group(
                         sessions["densenet121_crop45"], hybrid_views
                     )

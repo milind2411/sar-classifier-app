@@ -215,20 +215,144 @@ async function request(endpoint, body, timeoutMs = REQUEST_TIMEOUT_MS) {
 }
 
 /**
+ * Bounded LRU in-memory inference cache (maxsize=48) keyed by
+ * (endpoint, model, chipPayloadHash, inc_angle) for 0ms tab/preset revisits.
+ */
+export const MAX_INFERENCE_CACHE_SIZE = 48;
+const inferenceCache = new Map();
+const FROM_CACHE_SYM = Symbol('fromFrontendInferenceCache');
+const _hashF64 = new Float64Array(1);
+const _hashU32 = new Uint32Array(_hashF64.buffer);
+
+function hashFloatArrayMix(h1Init, h2Init, arr) {
+  let h1 = h1Init;
+  let h2 = h2Init;
+  if (!arr || typeof arr.length !== 'number') return [h1, h2];
+  for (let i = 0; i < arr.length; i += 1) {
+    _hashF64[0] = Number(arr[i]);
+    const lo = _hashU32[0];
+    const hi = _hashU32[1];
+    h1 = Math.imul(h1 ^ lo, 16777619) >>> 0;
+    h1 = Math.imul(h1 ^ hi, 16777619) >>> 0;
+    h2 = Math.imul(h2 ^ hi, 2166136261 ^ 0x9e3779b9) >>> 0;
+    h2 = Math.imul(h2 ^ lo, 16777619) >>> 0;
+  }
+  return [h1, h2];
+}
+
+export function computeChipPayloadHash(band_1, band_2) {
+  let h1 = 2166136261;
+  let h2 = 33554467;
+  [h1, h2] = hashFloatArrayMix(h1, h2, band_1);
+  [h1, h2] = hashFloatArrayMix(h1 ^ 0xffffffff, h2 ^ 0xa5a5a5a5, band_2);
+  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
+function normalizeAngleKey(inc_angle) {
+  if (inc_angle != null && inc_angle !== '' && Number.isFinite(Number(inc_angle))) {
+    return Number(inc_angle).toFixed(4);
+  }
+  return 'none';
+}
+
+function buildInferenceCacheKey(endpoint, model, chipIdentity, angleKey) {
+  return JSON.stringify([endpoint, model || 'default', chipIdentity, angleKey]);
+}
+
+function cloneCacheValue(value) {
+  if (value == null || typeof value !== 'object') return value;
+  if (typeof structuredClone === 'function') {
+    return structuredClone(value);
+  }
+  return JSON.parse(JSON.stringify(value));
+}
+
+function getCachedInference(cacheKey) {
+  if (!inferenceCache.has(cacheKey)) return undefined;
+  const val = inferenceCache.get(cacheKey);
+  inferenceCache.delete(cacheKey);
+  inferenceCache.set(cacheKey, val);
+  return val;
+}
+
+function setCachedInference(cacheKey, value) {
+  if (inferenceCache.has(cacheKey)) {
+    inferenceCache.delete(cacheKey);
+  }
+  inferenceCache.set(cacheKey, cloneCacheValue(value));
+  while (inferenceCache.size > MAX_INFERENCE_CACHE_SIZE) {
+    const oldestKey = inferenceCache.keys().next().value;
+    inferenceCache.delete(oldestKey);
+  }
+}
+
+async function withInferenceCache(cacheKey, fetcher, options = {}) {
+  if (!options?.bypassCache) {
+    const hit = getCachedInference(cacheKey);
+    if (hit !== undefined) {
+      const cloned = cloneCacheValue(hit);
+      if (cloned && typeof cloned === 'object') {
+        Object.defineProperty(cloned, FROM_CACHE_SYM, { value: true, enumerable: false });
+      }
+      return cloned;
+    }
+  }
+  const fresh = await fetcher();
+  if (fresh != null) {
+    setCachedInference(cacheKey, fresh);
+  }
+  return cloneCacheValue(fresh);
+}
+
+export function isFromCacheResponse(response) {
+  return Boolean(response && typeof response === 'object' && response[FROM_CACHE_SYM]);
+}
+
+export function clearInferenceCache() {
+  inferenceCache.clear();
+}
+
+export function getInferenceCacheSize() {
+  return inferenceCache.size;
+}
+
+export function hasCachedExplainV3(band_1, band_2, model = 'v3') {
+  const targetModel = model === 'v3-lite' ? 'v3-lite' : 'v3';
+  const cacheKey = buildInferenceCacheKey(
+    '/predict/explain-v3',
+    targetModel,
+    computeChipPayloadHash(band_1, band_2),
+    'none',
+  );
+  return inferenceCache.has(cacheKey);
+}
+
+/**
  * Classify a single SAR chip.
  * @param {number[]} band_1  Flattened 75×75 HH band (5625 floats)
  * @param {number[]} band_2  Flattened 75×75 HV band (5625 floats)
  * @param {number}   inc_angle  Incidence angle in degrees
  * @param {'v1'|'v2'|'v3'|'v3-lite'} [model='v3']  Model version
+ * @param {{ bypassCache?: boolean, chipId?: string }} [options]
  * @returns {Promise<object>}
  */
-export function predict(band_1, band_2, inc_angle = null, model = 'v3') {
+export function predict(band_1, band_2, inc_angle = null, model = 'v3', options = {}) {
   const query = model ? `?model=${encodeURIComponent(model)}` : '';
   const body = { band_1, band_2 };
   if (inc_angle != null && inc_angle !== '' && Number.isFinite(Number(inc_angle))) {
     body.inc_angle = Number(inc_angle);
   }
-  return request(`/predict${query}`, body);
+  const chipIdentity =
+    band_1 != null && band_2 != null
+      ? computeChipPayloadHash(band_1, band_2)
+      : String(options?.chipId || 'unknown');
+  const cacheKey = buildInferenceCacheKey(
+    '/predict',
+    model || 'default',
+    chipIdentity,
+    normalizeAngleKey(inc_angle),
+  );
+  return withInferenceCache(cacheKey, () => request(`/predict${query}`, body), options);
 }
 
 /**
@@ -236,13 +360,24 @@ export function predict(band_1, band_2, inc_angle = null, model = 'v3') {
  * @param {number[]} band_1
  * @param {number[]} band_2
  * @param {'v3'|'v3-lite'} [model='v3']
+ * @param {{ bypassCache?: boolean, chipId?: string }} [options]
  */
-export function explainV3(band_1, band_2, model = 'v3') {
+export function explainV3(band_1, band_2, model = 'v3', options = {}) {
   const targetModel = model === 'v3-lite' ? 'v3-lite' : 'v3';
-  return request(`/predict/explain-v3?model=${encodeURIComponent(targetModel)}`, {
-    band_1,
-    band_2,
-  });
+  const chipIdentity =
+    band_1 != null && band_2 != null
+      ? computeChipPayloadHash(band_1, band_2)
+      : String(options?.chipId || 'unknown');
+  const cacheKey = buildInferenceCacheKey('/predict/explain-v3', targetModel, chipIdentity, 'none');
+  return withInferenceCache(
+    cacheKey,
+    () =>
+      request(`/predict/explain-v3?model=${encodeURIComponent(targetModel)}`, {
+        band_1,
+        band_2,
+      }),
+    options,
+  );
 }
 
 /**
@@ -305,10 +440,19 @@ export async function downloadAuditCsv(reviewedOnly = false) {
  * @param {number[]} [angles]  Optional custom angle list
  * @returns {{ points: { angle: number, probability_iceberg: number }[] }}
  */
-export function angleSweep(band_1, band_2, angles = null) {
+export function angleSweep(band_1, band_2, angles = null, options = {}) {
   const body = { band_1, band_2 };
   if (angles) body.angles = angles;
-  return request('/predict/angle-sweep', body);
+  const chipIdentity =
+    band_1 != null && band_2 != null
+      ? computeChipPayloadHash(band_1, band_2)
+      : String(options?.chipId || 'unknown');
+  const angleKey =
+    Array.isArray(angles) && angles.length > 0
+      ? angles.map((a) => Number(a).toFixed(4)).join(',')
+      : 'default';
+  const cacheKey = buildInferenceCacheKey('/predict/angle-sweep', 'v1', chipIdentity, angleKey);
+  return withInferenceCache(cacheKey, () => request('/predict/angle-sweep', body), options);
 }
 
 /**
@@ -328,10 +472,25 @@ export function gradcam(band_1, band_2, inc_angle) {
  * @param {number[]} band_1
  * @param {number[]} band_2
  * @param {number}   inc_angle
+ * @param {{ bypassCache?: boolean, chipId?: string }} [options]
  * @returns {ModelComparisonOutput}
  */
-export function compare(band_1, band_2, inc_angle) {
-  return request('/predict/compare', { band_1, band_2, inc_angle });
+export function compare(band_1, band_2, inc_angle, options = {}) {
+  const chipIdentity =
+    band_1 != null && band_2 != null
+      ? computeChipPayloadHash(band_1, band_2)
+      : String(options?.chipId || 'unknown');
+  const cacheKey = buildInferenceCacheKey(
+    '/predict/compare',
+    'v1+xgb',
+    chipIdentity,
+    normalizeAngleKey(inc_angle),
+  );
+  return withInferenceCache(
+    cacheKey,
+    () => request('/predict/compare', { band_1, band_2, inc_angle }),
+    options,
+  );
 }
 
 /**

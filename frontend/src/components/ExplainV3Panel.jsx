@@ -103,7 +103,7 @@ export default function ExplainV3Panel({
           </div>
           <button
             type="button"
-            onClick={onCompute}
+            onClick={() => onCompute({ bypassCache: false })}
             disabled={loading}
             className="btn-primary text-xs"
           >
@@ -130,7 +130,12 @@ export default function ExplainV3Panel({
           </span>
         </div>
         <div className="flex items-center gap-2">
-          <button type="button" onClick={onCompute} disabled={loading} className="btn-quiet text-xs min-h-[28px] px-2.5">
+          <button
+            type="button"
+            onClick={() => onCompute({ bypassCache: true })}
+            disabled={loading}
+            className="btn-quiet text-xs min-h-[28px] px-2.5"
+          >
             Refresh
           </button>
           {onReset && (
@@ -161,9 +166,8 @@ export default function ExplainV3Panel({
                   key={opt.id}
                   type="button"
                   onClick={() => setViewMode(opt.id)}
-                  className={`px-2 py-0.5 rounded cursor-pointer transition-colors ${
-                    viewMode === opt.id ? 'bg-cool-soft text-cool font-medium' : 'text-muted hover:text-ink'
-                  }`}
+                  className={`px-2 py-0.5 rounded cursor-pointer transition-colors ${viewMode === opt.id ? 'bg-cool-soft text-cool font-medium' : 'text-muted hover:text-ink'
+                    }`}
                 >
                   {opt.label}
                 </button>
@@ -278,9 +282,8 @@ export default function ExplainV3Panel({
                       <span className="text-muted num font-mono">({row.value.toFixed(2)})</span>
                     </span>
                     <span
-                      className={`num font-mono font-medium shrink-0 ${
-                        isIcebergPush ? 'text-accent' : 'text-cool'
-                      }`}
+                      className={`num font-mono font-medium shrink-0 ${isIcebergPush ? 'text-accent' : 'text-cool'
+                        }`}
                     >
                       {isIcebergPush ? '+' : ''}
                       {row.shap_value.toFixed(3)}
