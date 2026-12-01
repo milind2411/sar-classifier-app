@@ -43,6 +43,18 @@ def get_tta_batch_size() -> int:
         return 1
 
 
+def get_v3_lite_tta_views() -> int:
+    """Return D4 TTA view count in [1, 8] for v3-lite (defaults to 2 in LOW_MEMORY_MODE, 8 locally)."""
+    default_views = 2 if is_low_memory_mode() else 8
+    raw = os.getenv("V3_LITE_TTA_VIEWS", str(default_views)).strip()
+    if not raw:
+        return default_views
+    try:
+        return max(1, min(8, int(raw)))
+    except ValueError:
+        return default_views
+
+
 def run_session_microbatched(
     session: ort.InferenceSession,
     input_name: str,

@@ -1146,4 +1146,249 @@ def test_low_memory_real_onnx_v3_lite_sweep_and_compare_cycle(monkeypatch, synth
         _reset_v3_singleton()
 
 
+def test_v3_lite_tta_views_reduces_onnx_calls_without_changing_v3(monkeypatch, tmp_path):
+    """Verify V3_LITE_TTA_VIEWS clamps to [1, 8], cuts v3-lite ONNX calls, and keeps full v3 at 8 views."""
+    import ort_utils
+
+    cfg = _sample_v3_config()
+    cfg["v3_lite"] = _sample_v3_lite_block()
+    _write_stub_v3_dir(tmp_path, cfg)
+    monkeypatch.setattr(inference_v3, "MODELS_DIR", tmp_path)
+    _reset_v3_singleton()
+
+    calls = []
+
+    class _FakeInput:
+        name = "sar_image_input"
+
+    class _CallTrackingSession:
+        def __init__(self, path, *args, **kwargs):
+            self.fn = Path(path).name
+
+        def get_inputs(self):
+            return [_FakeInput()]
+
+        def run(self, _out, feeds):
+            arr = next(iter(feeds.values()))
+            calls.append((self.fn, tuple(arr.shape)))
+            bs = int(arr.shape[0])
+            if self.fn in ("v2_eff.onnx", "v2_cnn.onnx"):
+                return [np.full((bs, 1), 0.72, dtype=np.float32)]
+            return [np.full((bs,), 0.85, dtype=np.float32)]
+
+    class _FakeBooster:
+        def load_model(self, _path):
+            pass
+
+        def predict(self, _dmat, output_margin=False):
+            return np.array([-0.25], dtype=np.float32)
+
+    monkeypatch.setattr(inference_v3.ort, "InferenceSession", _CallTrackingSession)
+    monkeypatch.setattr(inference_v3.xgb, "Booster", _FakeBooster)
+
+    try:
+        # Check env clamping & defaults
+        monkeypatch.setenv("LOW_MEMORY_MODE", "0")
+        monkeypatch.delenv("V3_LITE_TTA_VIEWS", raising=False)
+        assert ort_utils.get_v3_lite_tta_views() == 8
+
+        monkeypatch.setenv("LOW_MEMORY_MODE", "1")
+        assert ort_utils.get_v3_lite_tta_views() == 2
+
+        monkeypatch.setenv("V3_LITE_TTA_VIEWS", "0")
+        assert ort_utils.get_v3_lite_tta_views() == 1
+
+        monkeypatch.setenv("V3_LITE_TTA_VIEWS", "99")
+        assert ort_utils.get_v3_lite_tta_views() == 8
+
+        monkeypatch.setenv("V3_PARALLEL_EXEC", "0")
+        monkeypatch.setenv("V3_TTA_BATCH_SIZE", "1")
+        b1, b2 = _chip_arrays(seed=61)
+
+        # V3_LITE_TTA_VIEWS=2 -> 2 views per v3-lite session, 0 v2 calls
+        monkeypatch.setenv("V3_LITE_TTA_VIEWS", "2")
+        SARClassifierV3.predict_lite(b1, b2)
+        assert sum(1 for fn, _ in calls if fn == "convnext.onnx") == 2
+        assert sum(1 for fn, _ in calls if fn == "densenet.onnx") == 2
+        assert sum(1 for fn, _ in calls if fn.startswith("small_f")) == 10
+        assert sum(1 for fn, _ in calls if fn.startswith("v2_")) == 0
+        assert all(shape == (1, 75, 75, 3) for _, shape in calls)
+
+        # V3_LITE_TTA_VIEWS=1 -> 1 view per v3-lite session (single identity view)
+        calls.clear()
+        monkeypatch.setenv("V3_LITE_TTA_VIEWS", "1")
+        SARClassifierV3.predict_lite(b1, b2)
+        assert sum(1 for fn, _ in calls if fn == "convnext.onnx") == 1
+        assert sum(1 for fn, _ in calls if fn == "densenet.onnx") == 1
+        assert sum(1 for fn, _ in calls if fn.startswith("small_f")) == 5
+        assert sum(1 for fn, _ in calls if fn.startswith("v2_")) == 0
+
+        # Full v3 MUST still execute full 8-view TTA across all 6 models even with V3_LITE_TTA_VIEWS=1
+        calls.clear()
+        SARClassifierV3.predict(b1, b2, variant="v3")
+        assert sum(1 for fn, _ in calls if fn == "convnext.onnx") == 8
+        assert sum(1 for fn, _ in calls if fn == "densenet.onnx") == 8
+        assert sum(1 for fn, _ in calls if fn.startswith("small_f")) == 40
+        assert sum(1 for fn, _ in calls if fn == "v2_eff.onnx") == 8
+        assert sum(1 for fn, _ in calls if fn == "v2_cnn.onnx") == 8
+    finally:
+        _reset_v3_singleton()
+
+
+def test_inference_cache_hits_lru_and_testing_guard(monkeypatch):
+    """Verify bounded LRU inference cache hits across 4 endpoints, TESTING=1 bypass, and SQLite logging."""
+    from inference_cache import (
+        BoundedInferenceCache,
+        clear_inference_cache,
+        compute_inference_cache_key,
+        get_inference_cache_stats,
+    )
+    from explain_v3 import ExplainV3Service
+    from inference import SARClassifier
+    from xgb_inference import XGBoostBaselineClassifier
+
+    b1, b2 = _chip_arrays(seed=73)
+    clear_inference_cache()
+
+    # 1. LRU eviction & key isolation on standalone cache instance
+    monkeypatch.setenv("TESTING", "0")
+    lru = BoundedInferenceCache(maxsize=3)
+    lru.set("k1", {"v": 1})
+    lru.set("k2", {"v": 2})
+    lru.set("k3", {"v": 3})
+    assert lru.get("k1") == {"v": 1}  # promote k1
+    lru.set("k4", {"v": 4})  # evicts k2
+    assert lru.get("k2") is None
+    assert lru.get("k1") == {"v": 1}
+    assert lru.get("k3") == {"v": 3}
+    assert lru.get("k4") == {"v": 4}
+
+    key_a = compute_inference_cache_key("/api/predict", "v3-lite", 38.12341, b1, b2)
+    key_a_rounded = compute_inference_cache_key("/api/predict", "v3-lite", 38.12344, b1, b2)
+    key_b_angle = compute_inference_cache_key("/api/predict", "v3-lite", 38.5000, b1, b2)
+    b1_diff = list(b1)
+    b1_diff[0] += 0.01
+    key_b_pixels = compute_inference_cache_key("/api/predict", "v3-lite", 38.12341, b1_diff, b2)
+    assert key_a == key_a_rounded
+    assert key_a != key_b_angle
+    assert key_a != key_b_pixels
+
+    counts = {"predict": 0, "explain": 0, "sweep": 0, "resnet": 0, "xgb": 0, "log": 0}
+    fake_lite = {
+        "probability_iceberg": 0.94,
+        "predicted_class": "iceberg",
+        "confidence": 0.94,
+        "needs_review": False,
+        "review_threshold": 0.87,
+        "models": {
+            "convnext_tiny": {"probability_iceberg": 0.94, "raw_tta_probability": 0.93, "orientation_spread": 0.01},
+        },
+        "conformal": {
+            "prediction_set": ["Iceberg"],
+            "alpha_iceberg": 0.02,
+            "alpha_ship": 0.05,
+            "is_ambiguous": False,
+            "q_iceberg": 0.893,
+            "q_ship": 0.725,
+        },
+    }
+    fake_explain = {
+        "tree_shap": {
+            "base_bias": 0.0,
+            "raw_margin": 1.2,
+            "shap_probability": 0.7685,
+            "top_positive": [],
+            "top_negative": [],
+            "top_features": [],
+            "latency_ms": 2.1,
+        },
+        "eigencam": {
+            "heatmap": [[0.5] * 75 for _ in range(75)],
+            "overlay_png_base64": "data:image/png;base64,stub",
+            "layer_used": "stage3",
+            "convnext_raw_logit": 1.5,
+            "spatial_shape": [1, 768, 4, 4],
+            "latency_ms": 8.4,
+        },
+        "latency_ms": 10.5,
+    }
+
+    def _fake_predict_lite(*_a, **_k):
+        counts["predict"] += 1
+        return fake_lite
+
+    def _fake_explain(*_a, **_k):
+        counts["explain"] += 1
+        return fake_explain
+
+    def _fake_sweep(*_a, **_k):
+        counts["sweep"] += 1
+        return [{"angle": 30.0, "probability_iceberg": 0.25}, {"angle": 46.0, "probability_iceberg": 0.65}]
+
+    def _fake_resnet(*_a, **_k):
+        counts["resnet"] += 1
+        return 0.22, "ship", 0.78
+
+    def _fake_xgb(*_a, **_k):
+        counts["xgb"] += 1
+        return 0.18, "ship", 0.82, 3.0, {"glcm_hh_contrast_d1": 1.0, "diff_skew": 0.1}
+
+    def _fake_log(**_kw):
+        counts["log"] += 1
+        return 500 + counts["log"]
+
+    monkeypatch.setattr(predict_module.SARClassifierV3, "predict_lite", _fake_predict_lite)
+    monkeypatch.setattr(ExplainV3Service, "explain", classmethod(lambda cls, *a, **k: _fake_explain()))
+    monkeypatch.setattr(SARClassifier, "angle_sweep", classmethod(lambda cls, *a, **k: _fake_sweep()))
+    monkeypatch.setattr(SARClassifier, "predict", classmethod(lambda cls, *a, **k: _fake_resnet()))
+    monkeypatch.setattr(XGBoostBaselineClassifier, "predict", classmethod(lambda cls, *a, **k: _fake_xgb()))
+    monkeypatch.setattr(XGBoostBaselineClassifier, "get_top_feature_names", classmethod(lambda cls, limit=7: ["glcm_hh_contrast_d1"]))
+    monkeypatch.setattr(predict_module, "log_prediction", _fake_log)
+
+    try:
+        # 2. Under TESTING=1 (pytest default), cache is bypassed
+        monkeypatch.setenv("TESTING", "1")
+        r1_t = client.post("/api/predict?model=v3-lite", json={"band_1": b1, "band_2": b2, "inc_angle": 38.0})
+        r2_t = client.post("/api/predict?model=v3-lite", json={"band_1": b1, "band_2": b2, "inc_angle": 38.0})
+        assert r1_t.status_code == 200 and r2_t.status_code == 200
+        assert counts["predict"] == 2
+
+        # 3. With TESTING=0, repeat requests hit cache cleanly while SQLite prediction_id still increments
+        clear_inference_cache()
+        counts["predict"] = 0
+        counts["log"] = 0
+        monkeypatch.setenv("TESTING", "0")
+
+        r1 = client.post("/api/predict?model=v3-lite", json={"band_1": b1, "band_2": b2, "inc_angle": 38.0})
+        r2 = client.post("/api/predict?model=v3-lite", json={"band_1": b1, "band_2": b2, "inc_angle": 38.0})
+        assert r1.status_code == 200 and r2.status_code == 200
+        assert counts["predict"] == 1
+        assert counts["log"] == 2
+        assert r1.json()["prediction_id"] == 501
+        assert r2.json()["prediction_id"] == 502
+        assert r2.json()["probability_iceberg"] == pytest.approx(0.94)
+
+        re1 = client.post("/api/predict/explain-v3?model=v3-lite", json={"band_1": b1, "band_2": b2})
+        re2 = client.post("/api/predict/explain-v3?model=v3-lite", json={"band_1": b1, "band_2": b2})
+        assert re1.status_code == 200 and re2.status_code == 200
+        assert counts["explain"] == 1
+
+        rs1 = client.post("/api/predict/angle-sweep", json={"band_1": b1, "band_2": b2})
+        rs2 = client.post("/api/predict/angle-sweep", json={"band_1": b1, "band_2": b2})
+        assert rs1.status_code == 200 and rs2.status_code == 200
+        assert counts["sweep"] == 1
+
+        rc1 = client.post("/api/predict/compare", json={"band_1": b1, "band_2": b2, "inc_angle": 39.5})
+        rc2 = client.post("/api/predict/compare", json={"band_1": b1, "band_2": b2, "inc_angle": 39.5})
+        assert rc1.status_code == 200 and rc2.status_code == 200
+        assert counts["resnet"] == 1 and counts["xgb"] == 1
+
+        stats = get_inference_cache_stats()
+        assert stats["size"] == 4
+        assert stats["hits"] >= 4
+    finally:
+        clear_inference_cache()
+
+
+
 

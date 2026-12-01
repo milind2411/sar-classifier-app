@@ -12,6 +12,7 @@ import {
   submitPredictionReview,
   subscribeColdStartRetries,
   setSamplesAvailable,
+  isFromCacheResponse,
   COLD_START_MESSAGE,
 } from '../api';
 import {
@@ -237,14 +238,16 @@ export function ChipProvider({ children }) {
   );
 
   // ── Classify ──
-  const handleClassify = useCallback(async (modelOverride) => {
+  const handleClassify = useCallback(async (modelOverride, options = {}) => {
     if (!chip) return;
     const activeModel = modelOverride || selectedModel;
     setLoading(true);
     setError(null);
     try {
+      let responseUsedCache = false;
       if (modelMode === 'compare') {
-        const compRes = await compare(chip.band_1, chip.band_2, chip.inc_angle);
+        const compRes = await compare(chip.band_1, chip.band_2, chip.inc_angle, options);
+        responseUsedCache = isFromCacheResponse(compRes);
         setCompareResult(compRes);
         setResult({
           probability_iceberg: compRes.resnet.probability_iceberg,
@@ -257,7 +260,8 @@ export function ChipProvider({ children }) {
           models: null,
         });
       } else if (modelMode === 'xgboost') {
-        const compRes = await compare(chip.band_1, chip.band_2, chip.inc_angle);
+        const compRes = await compare(chip.band_1, chip.band_2, chip.inc_angle, options);
+        responseUsedCache = isFromCacheResponse(compRes);
         setCompareResult(null);
         setResult({
           probability_iceberg: compRes.xgboost.probability_iceberg,
@@ -273,11 +277,14 @@ export function ChipProvider({ children }) {
         if (activeModel === 'v1' && chip.inc_angle == null) {
           throw new Error('Incidence angle (15°–60°) is required when using ResNet50 Diagnostic (v1).');
         }
-        const res = await predict(chip.band_1, chip.band_2, chip.inc_angle, activeModel);
+        const res = await predict(chip.band_1, chip.band_2, chip.inc_angle, activeModel, options);
+        responseUsedCache = isFromCacheResponse(res);
         setResult(res);
         setCompareResult(null);
       }
-      markBackendOnline();
+      if (!responseUsedCache) {
+        markBackendOnline();
+      }
     } catch (err) {
       const coldErr = Boolean(err?.isColdStart);
       if (coldErr) {
@@ -291,7 +298,7 @@ export function ChipProvider({ children }) {
   }, [chip, modelMode, selectedModel, markBackendOnline]);
 
   // ── Run Dual-Model Comparison directly ──
-  const handleRunComparison = useCallback(async (angleOverride = null) => {
+  const handleRunComparison = useCallback(async (angleOverride = null, options = {}) => {
     if (!chip) return;
     setCompareLoading(true);
     setError(null);
@@ -301,7 +308,7 @@ export function ChipProvider({ children }) {
           ? Number(angleOverride)
           : null;
       const diagAngle = parsedOverride ?? chip.inc_angle ?? 39.5;
-      const compRes = await compare(chip.band_1, chip.band_2, diagAngle);
+      const compRes = await compare(chip.band_1, chip.band_2, diagAngle, options);
       setCompareResult(compRes);
       setResult((prev) => prev || {
         probability_iceberg: compRes.resnet.probability_iceberg,
@@ -310,7 +317,9 @@ export function ChipProvider({ children }) {
         telemetry: compRes.telemetry,
         model_version: 'v1',
       });
-      markBackendOnline();
+      if (!isFromCacheResponse(compRes)) {
+        markBackendOnline();
+      }
     } catch (err) {
       const coldErr = Boolean(err?.isColdStart);
       if (coldErr) setBackendOnline(false);
@@ -348,15 +357,17 @@ export function ChipProvider({ children }) {
   }, [chip, markBackendOnline]);
 
   // ── Native v3 Explainability (TreeSHAP + ONNX Eigen-CAM) ──
-  const handleExplainV3 = useCallback(async () => {
+  const handleExplainV3 = useCallback(async (options = {}) => {
     if (!chip) return;
     setExplainV3Loading(true);
     setError(null);
     try {
       const targetModel = selectedModel === 'v3-lite' ? 'v3-lite' : 'v3';
-      const res = await explainV3(chip.band_1, chip.band_2, targetModel);
+      const res = await explainV3(chip.band_1, chip.band_2, targetModel, options);
       setExplainV3Data(res);
-      markBackendOnline();
+      if (!isFromCacheResponse(res)) {
+        markBackendOnline();
+      }
     } catch (err) {
       const coldErr = Boolean(err?.isColdStart);
       if (coldErr) setBackendOnline(false);
@@ -399,14 +410,16 @@ export function ChipProvider({ children }) {
   );
 
   // ── Angle sweep ──
-  const handleAngleSweep = useCallback(async () => {
+  const handleAngleSweep = useCallback(async (options = {}) => {
     if (!chip) return;
     setSweepLoading(true);
     setError(null);
     try {
-      const res = await angleSweep(chip.band_1, chip.band_2);
+      const res = await angleSweep(chip.band_1, chip.band_2, null, options);
       setSweepData(res.points);
-      markBackendOnline();
+      if (!isFromCacheResponse(res)) {
+        markBackendOnline();
+      }
     } catch (err) {
       const coldErr = Boolean(err?.isColdStart);
       if (coldErr) setBackendOnline(false);

@@ -21,6 +21,11 @@ from schemas import (
 from explain_v3 import ExplainV3Service
 import inference as inference_v1
 from inference import SARClassifier, DEFAULT_SWEEP_ANGLES
+from inference_cache import (
+    compute_inference_cache_key,
+    get_cached_inference,
+    set_cached_inference,
+)
 from inference_v2 import SARClassifierV2
 from inference_v3 import SARClassifierV3
 from gradcam import GradCamService
@@ -140,6 +145,86 @@ def _classify_or_http_error(model: str, band_1, band_2, inc_angle, context: str,
         raise HTTPException(status_code=400, detail=f"Prediction failed{suffix}: {err_text}")
 
 
+def _serialize_prediction_fields(fields: dict) -> dict:
+    """Convert Pydantic sub-models inside _classify output into plain compact JSON dicts."""
+    out = {}
+    for key, val in fields.items():
+        if key == "models" and isinstance(val, dict):
+            out[key] = {
+                mk: mv.model_dump() if hasattr(mv, "model_dump") else dict(mv)
+                for mk, mv in val.items()
+            }
+        elif key == "conformal" and val is not None and hasattr(val, "model_dump"):
+            out[key] = val.model_dump()
+        else:
+            out[key] = val
+    return out
+
+
+def _classify_and_telemetry_cached(
+    model: str,
+    band_1,
+    band_2,
+    inc_angle,
+    context: str,
+    idx: Optional[int] = None,
+):
+    """Return (fields_dict, model_used, telemetry_dict_or_obj) using bounded LRU cache outside SQLite logging."""
+    if model == "v1" and inc_angle is None:
+        raise HTTPException(
+            status_code=400,
+            detail="inc_angle is required when model='v1' (use v2, v3, or v3-lite for angle-free inference)",
+        )
+    cache_key = compute_inference_cache_key("/api/predict", model, inc_angle, band_1, band_2)
+    cached = get_cached_inference(cache_key)
+    if cached is not None:
+        return cached["fields"], cached["model_used"], cached.get("telemetry")
+
+    fields, model_used = _classify_or_http_error(
+        model, band_1, band_2, inc_angle, context=context, idx=idx
+    )
+    telemetry_obj = _extract_telemetry_obj(band_1, band_2)
+    serial_fields = _serialize_prediction_fields(fields)
+    telemetry_dict = telemetry_obj.model_dump() if telemetry_obj is not None else None
+    set_cached_inference(
+        cache_key,
+        {
+            "fields": serial_fields,
+            "model_used": model_used,
+            "telemetry": telemetry_dict,
+        },
+    )
+    return serial_fields, model_used, telemetry_dict
+
+
+def _explain_v3_cached(band_1, band_2, target_version: str) -> dict:
+    """Compute or retrieve cached native v3 explainability dict (TreeSHAP + Eigen-CAM)."""
+    cache_key = compute_inference_cache_key(
+        "/api/predict/explain-v3", target_version, None, band_1, band_2
+    )
+    cached = get_cached_inference(cache_key)
+    if cached is not None:
+        return cached
+
+    with get_model_swap_lock():
+        _unload_other_engines_for(target_version)
+        try:
+            payload = ExplainV3Service.explain(band_1, band_2)
+        except FileNotFoundError as e:
+            logger.error("v3 explainability failed - artifact missing: %s", e)
+            raise HTTPException(
+                status_code=503,
+                detail="v3 explainability artifacts not found; see README for setup",
+            )
+        except Exception as e:
+            logger.warning("v3 explainability calculation failed: %s", e)
+            raise HTTPException(status_code=400, detail=f"v3 explainability failed: {e}")
+
+    out_payload = {**payload, "model_version": target_version}
+    set_cached_inference(cache_key, out_payload)
+    return out_payload
+
+
 @router.get("/models", response_model=ModelsInfoResponse)
 def get_models():
     """Return available classification engines, resolved default model, and dynamic v3/v3-lite metadata."""
@@ -177,29 +262,16 @@ def predict(chip: ChipInput, model: Optional[ModelChoice] = None, include_explai
         "Single chip prediction requested (model=%s, inc_angle=%s, explain=%s)",
         selected_model, angle_str, include_explain,
     )
-    with get_model_swap_lock():
-        fields, model_used = _classify_or_http_error(
-            selected_model, chip.band_1, chip.band_2, chip.inc_angle, context="Prediction"
-        )
-        prob, predicted_class, confidence = fields["probability_iceberg"], fields["predicted_class"], fields["confidence"]
+    fields, model_used, telemetry_obj = _classify_and_telemetry_cached(
+        selected_model, chip.band_1, chip.band_2, chip.inc_angle, context="Prediction"
+    )
+    prob, predicted_class, confidence = fields["probability_iceberg"], fields["predicted_class"], fields["confidence"]
 
-        explain_obj = None
-        if include_explain:
-            try:
-                _unload_other_engines_for("v3-lite" if selected_model == "v3-lite" else "v3")
-                explain_payload = ExplainV3Service.explain(chip.band_1, chip.band_2)
-                explain_obj = ExplainV3Output(
-                    **explain_payload,
-                    model_version=selected_model if selected_model in ("v3", "v3-lite") else "v3",
-                )
-            except FileNotFoundError as e:
-                logger.error("Explainability attachment failed - artifact missing: %s", e)
-                raise HTTPException(status_code=503, detail="v3 explainability artifacts not found; see README for setup")
-            except Exception as e:
-                logger.warning("Explainability calculation failed: %s", e)
-                raise HTTPException(status_code=400, detail=f"Explainability failed: {e}")
-
-    telemetry_obj = _extract_telemetry_obj(chip.band_1, chip.band_2)
+    explain_obj = None
+    if include_explain:
+        explain_version = selected_model if selected_model in ("v3", "v3-lite") else "v3"
+        explain_payload = _explain_v3_cached(chip.band_1, chip.band_2, explain_version)
+        explain_obj = ExplainV3Output(**explain_payload)
 
     pred_id = log_prediction(
         predicted_class=predicted_class,
@@ -231,12 +303,10 @@ def predict_batch(request: Request, response: Response, payload: BatchChipInput,
     logger.info("Batch prediction requested for %d chips (model=%s)", len(payload.chips), selected_model)
     results = []
     for idx, chip in enumerate(payload.chips):
-        fields, model_used = _classify_or_http_error(
+        fields, model_used, telemetry_obj = _classify_and_telemetry_cached(
             selected_model, chip.band_1, chip.band_2, chip.inc_angle, context="Batch prediction", idx=idx
         )
         prob, predicted_class, confidence = fields["probability_iceberg"], fields["predicted_class"], fields["confidence"]
-
-        telemetry_obj = _extract_telemetry_obj(chip.band_1, chip.band_2)
 
         pred_id = log_prediction(
             predicted_class=predicted_class,
@@ -358,11 +428,9 @@ def _process_upload_sync(contents: bytes, ext: str, selected_model: str):
             detail="Missing required field(s): inc_angle (required when model='v1')",
         )
 
-    fields, model_used = _classify_or_http_error(
+    fields, model_used, telemetry_obj = _classify_and_telemetry_cached(
         selected_model, band_1, band_2, inc_angle, context="Upload prediction"
     )
-
-    telemetry_obj = _extract_telemetry_obj(band_1, band_2)
     return fields, model_used, inc_angle, telemetry_obj
 
 
@@ -504,6 +572,14 @@ def angle_sweep(payload: AngleSweepInput):
     """
     num_angles = len(payload.angles) if payload.angles else len(DEFAULT_SWEEP_ANGLES)
     logger.info("Angle sweep requested for %d angles", num_angles)
+    angles_extra = [round(float(a), 4) for a in payload.angles] if payload.angles is not None else None
+    cache_key = compute_inference_cache_key(
+        "/api/predict/angle-sweep", "v1", None, payload.band_1, payload.band_2, extra=angles_extra
+    )
+    cached = get_cached_inference(cache_key)
+    if cached is not None:
+        return AngleSweepOutput(points=[AngleSweepPoint(**p) for p in cached["points"]])
+
     with get_model_swap_lock():
         low_mem = is_low_memory_mode()
         if low_mem:
@@ -520,6 +596,7 @@ def angle_sweep(payload: AngleSweepInput):
             if low_mem:
                 SARClassifier.unload_sessions()
 
+    set_cached_inference(cache_key, {"points": points})
     logger.info("Angle sweep completed successfully (%d points evaluated)", len(points))
     return AngleSweepOutput(
         points=[AngleSweepPoint(**p) for p in points]
@@ -535,21 +612,8 @@ def explain_v3(chip: ChipInput, model: Optional[Literal["v3", "v3-lite"]] = None
     """
     target_version = model or ("v3" if SARClassifierV3.is_available() else "v3-lite")
     logger.info("Native v3 explanation requested (model=%s)", target_version)
-    with get_model_swap_lock():
-        _unload_other_engines_for(target_version)
-        try:
-            payload = ExplainV3Service.explain(chip.band_1, chip.band_2)
-        except FileNotFoundError as e:
-            logger.error("v3 explainability failed - artifact missing: %s", e)
-            raise HTTPException(
-                status_code=503,
-                detail="v3 explainability artifacts not found; see README for setup",
-            )
-        except Exception as e:
-            logger.warning("v3 explainability calculation failed: %s", e)
-            raise HTTPException(status_code=400, detail=f"v3 explainability failed: {e}")
-
-    return ExplainV3Output(**payload, model_version=target_version)
+    payload = _explain_v3_cached(chip.band_1, chip.band_2, target_version)
+    return ExplainV3Output(**payload)
 
 
 @router.post("/predict/gradcam", response_model=GradCamOutput)
@@ -608,6 +672,13 @@ def compare_models(request: Request, response: Response, chip: ChipInput):
             detail="inc_angle is required for ResNet50 (v1) model comparison",
         )
     logger.info("Multi-model comparison requested (inc_angle=%.2f°)", chip.inc_angle)
+    cache_key = compute_inference_cache_key(
+        "/api/predict/compare", "v1+xgb", chip.inc_angle, chip.band_1, chip.band_2
+    )
+    cached = get_cached_inference(cache_key)
+    if cached is not None:
+        return ModelComparisonOutput(**cached)
+
     with get_model_swap_lock():
         low_mem = is_low_memory_mode()
         if low_mem:
@@ -670,7 +741,7 @@ def compare_models(request: Request, response: Response, chip: ChipInput):
         resnet_class, resnet_prob, xgb_class, xgb_prob, agreement
     )
 
-    return ModelComparisonOutput(
+    output = ModelComparisonOutput(
         resnet=ModelPredictionResult(
             model_name="ResNet50 Deep Learning",
             model_type="deep_learning",
@@ -697,3 +768,5 @@ def compare_models(request: Request, response: Response, chip: ChipInput):
         top_classical_features=top_classical,
         telemetry=telemetry_obj,
     )
+    set_cached_inference(cache_key, output.model_dump())
+    return output

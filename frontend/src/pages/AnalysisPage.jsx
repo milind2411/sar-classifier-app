@@ -12,6 +12,7 @@ import DatasetSelector from '../components/DatasetSelector';
 import { useChip } from '../context/ChipContext';
 import useDocumentTitle from '../hooks/useDocumentTitle';
 import { MODEL_OPTIONS, getModelMeta } from '../data/models';
+import { hasCachedExplainV3 } from '../api';
 
 const VALID_TABS = new Set(['explain_v3', 'gradcam', 'sweep', 'compare', 'telemetry']);
 
@@ -111,11 +112,22 @@ export default function AnalysisPage() {
     }
   }, [chip, result, loading, error, handleClassify]);
 
-  // Auto-trigger Angle Sweep or Compare Models cleanly when user opens either tab
+  // Auto-trigger Angle Sweep or Compare Models cleanly when user opens either tab,
+  // and immediately restore cached Native v3 Explainability on preset/tab revisits
   useEffect(() => {
     if (!chip || loading || fullPipelineLoading || error) return;
     const chipKey = chip.name || chip.id || 'custom';
-    if (activeTab === 'sweep' && (!sweepData || sweepData.length === 0) && !sweepLoading) {
+    if (activeTab === 'explain_v3' && !explainV3Data && !explainV3Loading) {
+      const targetExplainModel = selectedModel === 'v3-lite' ? 'v3-lite' : 'v3';
+      const k = `${chipKey}:explain_v3:${targetExplainModel}`;
+      if (
+        !autoTabFetchedRef.current.has(k) &&
+        hasCachedExplainV3(chip.band_1, chip.band_2, targetExplainModel)
+      ) {
+        autoTabFetchedRef.current.add(k);
+        handleExplainV3();
+      }
+    } else if (activeTab === 'sweep' && (!sweepData || sweepData.length === 0) && !sweepLoading) {
       const k = `${chipKey}:sweep`;
       if (!autoTabFetchedRef.current.has(k)) {
         autoTabFetchedRef.current.add(k);
@@ -131,14 +143,18 @@ export default function AnalysisPage() {
   }, [
     chip,
     activeTab,
+    selectedModel,
     loading,
     fullPipelineLoading,
     error,
+    explainV3Data,
+    explainV3Loading,
     sweepData,
     sweepLoading,
     compareResult,
     compareLoading,
     compareAngleDraft,
+    handleExplainV3,
     handleAngleSweep,
     handleRunComparison,
   ]);
@@ -288,7 +304,7 @@ export default function AnalysisPage() {
           {chip && !loading && (
             <button
               type="button"
-              onClick={() => handleClassify()}
+              onClick={() => handleClassify(undefined, { bypassCache: true })}
               className="btn-quiet min-h-[30px] px-3 text-xs shrink-0"
             >
               Retry
@@ -690,7 +706,7 @@ export default function AnalysisPage() {
                         <ModelComparisonPanel
                           data={compareResult}
                           loading={compareLoading}
-                          onClose={() => handleRunComparison(getValidCompareAngle())}
+                          onClose={() => handleRunComparison(getValidCompareAngle(), { bypassCache: true })}
                         />
                       ) : (
                         <div className="py-8 text-center space-y-3">
