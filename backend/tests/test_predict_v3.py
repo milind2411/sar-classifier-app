@@ -717,6 +717,8 @@ def test_treeshap_additive_identity_and_eigencam_bounds(monkeypatch):
     assert hm.shape == (75, 75)
     assert float(hm.min()) >= 0.0 and float(hm.max()) <= 1.0
     assert eb["eigencam"]["overlay_png_base64"].startswith("data:image/png;base64,")
+    assert eb["eigencam"]["active_focus_pct"] == pytest.approx(float(np.mean(hm >= 0.5) * 100.0), abs=0.05)
+    assert eb["eigencam"]["mean_activation_pct"] == pytest.approx(float(np.mean(hm) * 100.0), abs=0.05)
 
     r_comb = client.post("/api/predict?model=v3&include_explain=true", json={"band_1": b1, "band_2": b2})
     assert r_comb.status_code == 200
@@ -755,6 +757,30 @@ def test_real_treeshap_and_eigencam_and_v3_lite_end_to_end():
     assert hm.shape == (75, 75)
     assert np.isfinite(hm).all()
     assert float(hm.min()) >= 0.0 and float(hm.max()) <= 1.0
+    assert float(hm.max()) == pytest.approx(1.0, abs=1e-5)
+    assert 0.0 < explain["eigencam"]["active_focus_pct"] <= 100.0
+    assert 0.0 < explain["eigencam"]["mean_activation_pct"] <= 100.0
+
+
+def test_eigencam_signed_negative_mean_polarity_and_stats():
+    """Verify signed negative-mean ConvNeXt tensors do not flip to zero and yield accurate stats."""
+    from explain_v3 import compute_eigencam_from_spatial
+
+    rng = np.random.default_rng(101)
+    # Build signed (768, 4, 4) tensor where mat.mean(axis=0) < 0 everywhere, yet center [1:3, 1:3] has high RMS energy
+    spatial = rng.normal(-0.2, 0.05, (768, 4, 4)).astype(np.float32)
+    # Anti-correlated channel signs on center so signed mean remains negative (~-0.15) while RMS energy spikes
+    spatial[:384, 1:3, 1:3] = 5.0
+    spatial[384:, 1:3, 1:3] = -5.3
+    assert np.all(spatial.mean(axis=0) < 0.0)
+
+    cam = compute_eigencam_from_spatial(spatial, target_size=75)
+    assert cam.shape == (75, 75)
+    assert float(cam.max()) == pytest.approx(1.0, abs=1e-5)
+    assert float(cam[37, 37]) > 0.75
+    assert float(cam[0, 0]) == pytest.approx(0.0, abs=1e-5)
+    assert float(np.mean(cam >= 0.5)) > 0.10
+    assert float(np.mean(cam)) > 0.10
 
 
 def test_missing_tensorflow_graceful_prewarm_and_503_recommends_explain_v3(caplog, monkeypatch):
