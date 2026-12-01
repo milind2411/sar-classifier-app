@@ -2,7 +2,7 @@
 
 # SAR Vision
 
-**Sentinel-1 Dual-Polarization SAR Ship vs. Iceberg Classifier** — *Angle-free ONNX ensemble, Mondrian conformal uncertainty sets, Eigen-CAM + TreeSHAP explainability, and CFAR full-scene ATR.*
+**Sentinel-1 Dual-Polarization SAR Ship vs. Iceberg Classifier** — *Angle-free ONNX ensemble, Mondrian conformal uncertainty sets, Eigen-CAM + TreeSHAP explainability, and batch ATR screening.*
 
 [![Live Demo](https://img.shields.io/badge/Live_Demo-Vercel-000000?style=for-the-badge&logo=vercel&logoColor=white)](https://sar-classifier-app.vercel.app)
 [![Backend Health](https://img.shields.io/badge/API_Health-Render-46E3B7?style=for-the-badge&logo=render&logoColor=000000)](https://sar-classifier-app.onrender.com/health)
@@ -101,7 +101,6 @@ Evaluated via strictly incidence-angle-grouped 5-fold `fold_coarse` nested cross
 | :--- | :--- |
 | **Angle-Free Multi-CNN + GBDT Stack** | Combines **ConvNeXt-Tiny** (`raw [HH, HV, 0.5*(HH+HV)]`, FP16-stored / FP32-compute `53.2 MB`), **DenseNet-121** (`45×45 crop45` hybrid linear-power composite), a **5-fold Small CNN Raw** ONNX bag, and **58-feature angle-free XGBoost** (24 `5×5` Lee GLCM Haralick + 24 clutter moments + 10 raw-dB morphology/radiometry descriptors) stacked with L2 logistic calibration. |
 | **SAR Signal Processing & Telemetry** | [`radar_telemetry.py`](backend/preprocessing/radar_telemetry.py) evaluates clutter-annulus **Target-to-Clutter Ratio (`TCR` dB)**, filtered **Equivalent Number of Looks (`ENL`)**, Lee speckle suppression `%`, cross-pol delta (`HH − HV`), and dynamic range. Canvas viewer supports continuous zoom (`1×–10×`), `10 m/px` calibrated target measurement ruler, and split-curtain A/B overlay wipes. |
-| **Wide-Scene CA-CFAR ATR (`/scene`)** | [`cfar_prescreener.py`](backend/preprocessing/cfar_prescreener.py) & [`routers/scene.py`](backend/routers/scene.py) perform 2D CA-CFAR target detection with bright-ship sidelobe suppression and GeoTIFF IFD metadata parsing on `.npz`, `.json`, and `.tif`/`.tiff` rasters (`50 MB` local/Docker limit; `4 MB` client-side guard when routed through Vercel's serverless proxy) with target triage directly into `/app`. |
 | **Batch Screening (`/batch`) & Analytics (`/analytics`)** | Screens up to `50` chips per request (`POST /api/predict/batch`), renders interactive **Risk–Coverage Frontier Explorer** across `0.50–0.95` operating points (`N = 1,604` `v3` OOF curve), exposes HITL analyst confirmation/overrides (`PATCH /api/history/{id}/review`), and exports formula-injection-sanitized CSV audit logs (`GET /api/history/export`). |
 | **Keyboard-First Analyst UX** | Global `Ctrl+K` / `⌘K` Command Palette for instant target/model/route switching, persistent inspection drawer (`HistoryDrawer`), printable assessment dossier (`ExecutiveReportModal`), and dynamic route page titles. |
 
@@ -144,7 +143,7 @@ Interactive OpenAPI / Swagger documentation is served at `/docs` when running th
 | `POST /api/predict/batch` | `5 req/min`, max `50` chips | Multi-chip batch classification with per-chip telemetry and audit logging |
 | `POST /api/predict/upload` | `2 MB` ceiling | Direct `.json` or safe non-pickle `.npz` chip upload (`allow_pickle=False`) |
 | `POST /api/predict/gradcam` | `10 req/min` | Optional legacy `v1` Keras Grad-CAM (`conv3_block4_3_conv`); returns HTTP `503` on TensorFlow-free slim builds |
-| `POST /api/scene/detect` (`/api/scene/ingest`) | `50 MB` backend (`4 MB` Vercel guard) | Full-scene CA-CFAR target detector for `.npz`, `.json`, and GeoTIFF (`.tif` / `.tiff`) rasters |
+| `POST /api/scene/detect` (`/api/scene/ingest`) | `50 MB` backend (`4 MB` Vercel guard) | Backend API CA-CFAR target detector for `.npz`, `.json`, and GeoTIFF (`.tif` / `.tiff`) rasters |
 | `GET /api/samples` & `/api/samples/{sample_id}` | `404` when chips absent | Curated target catalog and local-only chip loader (`frontend` falls back to synthetic chips on public hosts) |
 | `GET /api/history`, `PATCH .../review`, `GET .../export` | `HISTORY_ENABLED` (`404` if disabled) | Paginated SQLite log (`/api/history`), HITL override (`/api/history/{id}/review`), and sanitized CSV export (`/api/history/export`) |
 

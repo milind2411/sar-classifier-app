@@ -61,18 +61,6 @@ export default function CommandPalette({ isOpen, onClose, onOpenHistory }) {
         },
       },
       {
-        id: 'nav-scene',
-        category: 'Navigation',
-        title: 'Full Scene ATR Workstation',
-        description: 'Wide-area raster ingestion, CA-CFAR prescreening and target triage',
-        shortcut: 'G S',
-        keywords: 'scene cfar raster wide area surveillance prescreener triage',
-        action: () => {
-          navigate('/scene');
-          onClose();
-        },
-      },
-      {
         id: 'nav-analytics',
         category: 'Navigation',
         title: 'Telemetry & Prediction Analytics',
