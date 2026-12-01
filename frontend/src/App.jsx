@@ -9,7 +9,6 @@ const AboutPage = lazy(() => import('./pages/AboutPage'));
 const BatchPage = lazy(() => import('./pages/BatchPage'));
 const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage'));
 const PrivacyPage = lazy(() => import('./pages/PrivacyPage'));
-const ScenePage = lazy(() => import('./pages/ScenePage'));
 const NotFoundPage = lazy(() => import('./pages/NotFoundPage'));
 
 function RouteLoadingFallback() {
@@ -38,7 +37,7 @@ export default function App() {
               <Route path="/" element={<LandingPage />} />
               <Route path="/app" element={<AnalysisPage />} />
               <Route path="/batch" element={<BatchPage />} />
-              <Route path="/scene" element={<ScenePage />} />
+              <Route path="/scene" element={<Navigate to="/app" replace />} />
               <Route path="/analytics" element={<AnalyticsPage />} />
               <Route path="/privacy" element={<PrivacyPage />} />
               <Route path="/compare" element={<Navigate to="/app?tab=compare" replace />} />

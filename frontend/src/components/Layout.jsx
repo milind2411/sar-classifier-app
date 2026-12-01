@@ -4,7 +4,7 @@ import { useChip } from '../context/ChipContext';
 import HistoryDrawer from './HistoryDrawer';
 import CommandPalette from './CommandPalette';
 
-const APP_ROUTES = ['/app', '/batch', '/scene', '/analytics'];
+const APP_ROUTES = ['/app', '/batch', '/analytics'];
 
 export default function Layout() {
   const { error } = useChip();
@@ -32,7 +32,6 @@ export default function Layout() {
     { to: '/', label: 'Overview' },
     { to: '/app', label: 'Workspace' },
     { to: '/batch', label: 'Batch ATR' },
-    { to: '/scene', label: 'Scene ATR' },
     { to: '/analytics', label: 'Analytics' },
     { to: '/about', label: 'About' },
   ];
@@ -166,7 +165,7 @@ export default function Layout() {
               SAR Vision
             </span>
             <p className="text-sm text-muted max-w-[48ch]">
-              Sentinel-1 C-band target recognition between surface vessels and glacial icebergs using angle-free ONNX ensembles (v3-lite / v3), Mondrian conformal uncertainty gates, and CA-CFAR wide-scene detection.
+              Sentinel-1 C-band target recognition between surface vessels and glacial icebergs using angle-free ONNX ensembles (v3-lite / v3), Eigen-CAM + TreeSHAP explainability, and Mondrian conformal uncertainty gates.
             </p>
           </div>
 

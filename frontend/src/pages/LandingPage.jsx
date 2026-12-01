@@ -96,13 +96,12 @@ function HeroChipSpecimen() {
               key={mode}
               type="button"
               onClick={() => setModelMode(mode)}
-              className={`px-2.5 py-1 rounded-pill text-xs sm:text-sm font-medium border transition-colors duration-micro cursor-pointer ${
-                modelMode === mode
-                  ? mode === 'v1'
-                    ? 'bg-paper text-cool border-rule-2'
-                    : 'bg-accent-soft text-accent border-rule-2'
-                  : 'bg-paper-3 text-muted border-rule hover:text-ink'
-              }`}
+              className={`px-2.5 py-1 rounded-pill text-xs sm:text-sm font-medium border transition-colors duration-micro cursor-pointer ${modelMode === mode
+                ? mode === 'v1'
+                  ? 'bg-paper text-cool border-rule-2'
+                  : 'bg-accent-soft text-accent border-rule-2'
+                : 'bg-paper-3 text-muted border-rule hover:text-ink'
+                }`}
             >
               {mode === 'v1' ? 'ResNet50 (v1)' : mode === 'v3-lite' ? 'Fast 4-Model (v3-lite)' : `Ensemble (${mode})`}
             </button>
@@ -226,10 +225,10 @@ export default function LandingPage() {
       spec: 'v3-lite (0.87) · v3 (0.84) · v4 CROMA offline benchmark',
     },
     {
-      title: 'TensorFlow-free spatial attribution & CA-CFAR scenes',
+      title: 'TensorFlow-free spatial & physical attribution',
       detail:
-        'Compute native ONNX ConvNeXt Eigen-CAM spatial heatmaps and exact 58-feature XGBoost TreeSHAP attributions cleanly on CPU, run v1 incidence-angle sensitivity sweeps, or scan wide-area GeoTIFF / NPZ scenes via CA-CFAR prescreening.',
-      spec: 'Eigen-CAM + TreeSHAP · CA-CFAR Scene ATR',
+        'Compute native ONNX ConvNeXt Eigen-CAM spatial heatmaps and exact 58-feature XGBoost TreeSHAP attributions cleanly on CPU, benchmark v1 against XGBoost, or inspect incidence-angle sensitivity sweeps.',
+      spec: 'Eigen-CAM + TreeSHAP · Single & Batch ATR',
     },
   ];
 
@@ -346,7 +345,7 @@ export default function LandingPage() {
             Four serving tiers and an angle-free texture baseline.
           </h2>
           <p className="lg:col-span-5 text-ink-2 text-base">
-            Default to Fast 4-Model (v3-lite) for slim 512 MB cloud serving, or switch across Hybrid (v3), Lee Ensemble (v2), and ResNet50 (v1) inside chip, batch, or scene analysis.
+            Default to Fast 4-Model (v3-lite) for slim 512 MB cloud serving, or switch across Hybrid (v3), Lee Ensemble (v2), and ResNet50 (v1) inside single-chip or batch analysis.
           </p>
         </div>
 
@@ -425,8 +424,8 @@ export default function LandingPage() {
             <Link to="/app" className="btn-primary">
               Launch workspace
             </Link>
-            <Link to="/scene" className="btn-quiet">
-              Scan wide scenes
+            <Link to="/batch" className="btn-quiet">
+              Run batch screening
             </Link>
           </div>
         </div>
