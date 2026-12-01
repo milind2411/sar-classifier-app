@@ -1,8 +1,8 @@
 /**
- * Colormap utilities for rendering SAR chips and Grad-CAM overlays.
+ * Colormap utilities for rendering SAR chips and false-color composites.
  *
- * Uses Viridis (perceptually uniform) for SAR false-color rendering
- * and a hot colormap (transparent → red → yellow → white) for Grad-CAM.
+ * Uses Viridis (perceptually uniform) for single-band SAR rendering
+ * and HH/HV/ratio mapping for dual-polarization composites.
  */
 
 // ── Viridis LUT (16-stop approximation) ──────────────────────────────
@@ -74,93 +74,6 @@ export function bandsToFalseColor(band1, band2) {
     data[offset + 1] = Math.round(n2[i] * 255);
     data[offset + 2] = Math.round(nR[i] * 255);
     data[offset + 3] = 255;
-  }
-  return imageData;
-}
-
-// ── Standalone Heatmap Colormaps (Turbo, Inferno, Jet) ──────────────
-export const TURBO = [
-  [48, 18, 59],
-  [70, 74, 157],
-  [71, 119, 212],
-  [51, 161, 237],
-  [27, 198, 203],
-  [39, 224, 151],
-  [95, 239, 93],
-  [159, 241, 53],
-  [210, 226, 44],
-  [247, 197, 44],
-  [254, 155, 45],
-  [243, 110, 44],
-  [217, 68, 41],
-  [177, 33, 31],
-  [122, 4, 3],
-];
-
-export const INFERNO = [
-  [0, 0, 4],
-  [22, 11, 57],
-  [66, 10, 104],
-  [106, 23, 110],
-  [147, 38, 103],
-  [188, 55, 84],
-  [221, 81, 58],
-  [243, 120, 25],
-  [252, 165, 10],
-  [246, 215, 70],
-  [252, 255, 164],
-];
-
-export const JET = [
-  [0, 0, 131],
-  [0, 0, 212],
-  [0, 60, 255],
-  [0, 142, 255],
-  [0, 224, 255],
-  [60, 255, 195],
-  [142, 255, 113],
-  [224, 255, 31],
-  [255, 208, 0],
-  [255, 126, 0],
-  [255, 45, 0],
-  [180, 0, 0],
-  [128, 0, 0],
-];
-
-function interpolateLut(lut, t) {
-  t = Math.max(0, Math.min(1, t));
-  const idx = t * (lut.length - 1);
-  const lo = Math.floor(idx);
-  const hi = Math.min(lo + 1, lut.length - 1);
-  const frac = idx - lo;
-  return [
-    Math.round(lut[lo][0] + frac * (lut[hi][0] - lut[lo][0])),
-    Math.round(lut[lo][1] + frac * (lut[hi][1] - lut[lo][1])),
-    Math.round(lut[lo][2] + frac * (lut[hi][2] - lut[lo][2])),
-  ];
-}
-
-/**
- * Render a 75×75 Grad-CAM heatmap as an opaque standalone RGBA ImageData.
- * @param {number[][]} heatmap   75×75 grid, values in [0,1]
- * @param {'turbo'|'inferno'|'jet'} colormap  Colormap name
- * @returns {ImageData}
- */
-export function heatmapToImageData(heatmap, colormap = 'turbo') {
-  const lut = colormap === 'inferno' ? INFERNO : colormap === 'jet' ? JET : TURBO;
-  const size = 75;
-  const imageData = new ImageData(size, size);
-  const data = imageData.data;
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const val = heatmap[y][x];
-      const [r, g, b] = interpolateLut(lut, val);
-      const offset = (y * size + x) * 4;
-      data[offset] = r;
-      data[offset + 1] = g;
-      data[offset + 2] = b;
-      data[offset + 3] = 255; // 100% opaque
-    }
   }
   return imageData;
 }
