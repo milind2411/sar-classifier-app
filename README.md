@@ -2,34 +2,112 @@
 
 # SAR Vision
 
-**Sentinel-1 Dual-Polarization SAR Ship vs. Iceberg Classifier** — *Angle-free ONNX ensemble, Mondrian conformal uncertainty sets, Eigen-CAM + TreeSHAP explainability, and batch ATR screening.*
+**Ship vs. iceberg classification for Sentinel-1 radar imagery, with calibrated uncertainty and built-in explainability.**
+
+Angle-free ONNX ensemble · Mondrian conformal prediction sets · Eigen-CAM + TreeSHAP · batch screening
 
 [![Live Demo](https://img.shields.io/badge/Live_Demo-Vercel-000000?style=for-the-badge&logo=vercel&logoColor=white)](https://sar-classifier-app.vercel.app)
-[![Backend Health](https://img.shields.io/badge/API_Health-Render-46E3B7?style=for-the-badge&logo=render&logoColor=000000)](https://sar-classifier-app.onrender.com/health)
+[![API Health](https://img.shields.io/badge/API_Health-Render-46E3B7?style=for-the-badge&logo=render&logoColor=000000)](https://sar-classifier-app.onrender.com/health)
 [![CI](https://img.shields.io/github/actions/workflow/status/milind2411/sar-classifier-app/ci.yml?branch=master&style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/milind2411/sar-classifier-app/actions/workflows/ci.yml)
 [![Tests](https://img.shields.io/badge/Tests-154_passed-22C55E?style=for-the-badge&logo=pytest&logoColor=white)](backend/tests)
 
+[![Python](https://img.shields.io/badge/Python-3.11-3776AB?style=flat-square&logo=python&logoColor=white)](backend/requirements.lock)
 [![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)](backend/main.py)
 [![ONNX Runtime](https://img.shields.io/badge/ONNX_Runtime-005CED?style=flat-square&logo=onnx&logoColor=white)](backend/ort_utils.py)
-[![XGBoost](https://img.shields.io/badge/XGBoost-58_Features-EC4899?style=flat-square)](backend/xgb_inference.py)
+[![XGBoost](https://img.shields.io/badge/XGBoost-58_features-EC4899?style=flat-square)](backend/xgb_inference.py)
 [![React 18](https://img.shields.io/badge/React_18-20232A?style=flat-square&logo=react&logoColor=61DAFB)](frontend/src/App.jsx)
 [![Vite](https://img.shields.io/badge/Vite-646CFF?style=flat-square&logo=vite&logoColor=white)](frontend/vite.config.js)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-0F172A?style=flat-square&logo=tailwindcss&logoColor=38BDF8)](frontend/tailwind.config.js)
 
-**[Live App](https://sar-classifier-app.vercel.app) · [Architecture](#architecture) · [Model Benchmarks](#model-benchmarks) · [Explainability & Conformal](#explainability-and-conformal-triage) · [Production Engineering](#production-engineering) · [Quickstart](#quickstart)**
+[**Live demo**](https://sar-classifier-app.vercel.app) ·
+[Results](#results) ·
+[Architecture](#architecture) ·
+[Explainability](#explainability-and-uncertainty) ·
+[Getting started](#getting-started) ·
+[Reproduce the evaluation](#reproducing-the-evaluation) ·
+[Limitations](#limitations)
 
-<!-- Screenshot: capture dark-mode /app workspace showing SAR chip, Mondrian conformal set, and Eigen-CAM + TreeSHAP panel and save to docs/screenshots/workstation.png -->
+<!-- Add a screenshot of the workspace here, saved as docs/screenshots/workstation.png:
+<img src="docs/screenshots/workstation.png" alt="SAR Vision workspace" width="85%" />
+-->
 
 </div>
 
 ---
 
-## Why This Exists
+## Overview
 
-- **Eliminating Orbit / Incidence-Angle Leakage:** On the Statoil/C-CORE Sentinel-1 dataset (`N = 1,604`), acquisition geometry correlates spuriously with target class across passes; naïve angle-fusion models (`v1` ResNet50) can flip classifications when `inc_angle` shifts from `30°` to `46°` on identical radar pixels, whereas the `v2`, `v3-lite`, and `v3` serving stacks drop `inc_angle` completely and are evaluated under strictly angle-grouped 5-fold `fold_coarse` nested cross-validation.
-- **Overcoming Optical Blindness & Backscatter Ambiguity:** Polar shipping corridors are obscured by persistent cloud decks and months of winter darkness. Spaceborne C-band SAR (`5.405 GHz`) penetrates weather 24/7, but glacial volumetric scattering often overlaps metallic vessel corner-reflector amplitude—requiring calibrated multi-architecture ensembles paired with radar texture and radiometry telemetry rather than raw dB thresholds.
-- **Asymmetric Maritime Safety Risk:** Missing an iceberg carries a far higher operational penalty than escalating a borderline ship return. Class-conditional Mondrian conformal prediction (`alpha_iceberg = 0.02`, `alpha_ship = 0.05`) and selective confidence gates (`0.87` for `v3-lite`, `0.84` for `v3`) surface ambiguous contacts (`{Ship, Iceberg}`) for analyst adjudication rather than silent auto-acceptance.
-- **Multi-CNN Serving on a $0 / 512 MB RAM Tier:** Deployed full-stack with zero paid GPUs—combining FP16-weight ONNX compression (`ConvNeXt-Tiny` shrunk to `53.2 MB`), dynamic session swapping with `malloc_trim(0)`, single-view `v3-lite` low-memory inference, and two-tier bounded LRU caching inside Render's free container ceiling.
+SAR Vision is a full-stack machine learning application that classifies dual-polarization (HH/HV) Sentinel-1 radar chips as **ship** or **iceberg**. It is built around three ideas:
+
+- **No shortcut features.** Production models never see the incidence angle, because on this dataset the angle correlates with the label for reasons unrelated to the target.
+- **Uncertainty is a first-class output.** Every prediction comes with a conformal prediction set, and ambiguous contacts are flagged for human review instead of being silently accepted.
+- **Every prediction is explainable.** Spatial attribution (Eigen-CAM) and feature attribution (TreeSHAP) are served from the same API, with no TensorFlow in production.
+
+The whole stack runs on free tiers (Vercel + Render, 512 MB RAM, no GPU).
+
+| | |
+| :--- | :--- |
+| **Best live model** | `v3-lite`: **91.83%** accuracy, **0.976** ROC-AUC, 0.200 log loss (angle-grouped 5-fold nested CV) |
+| **Uncertainty** | Class-conditional conformal sets, **96.57%** empirical coverage, 86.47% singleton rate |
+| **Serving** | ONNX Runtime on CPU, 6-model ensemble inside a 512 MB container |
+| **Dataset** | Statoil/C-CORE Iceberg Classifier Challenge, N = 1,604 labelled chips |
+
+---
+
+## Why this project
+
+- **Incidence-angle leakage.** On Statoil/C-CORE, acquisition geometry correlates with the target class across satellite passes. The legacy `v1` ResNet50 model, which uses the angle, can flip its prediction when `inc_angle` changes from 30° to 46° on identical pixels. The `v2`, `v3-lite` and `v3` serving stacks drop the angle entirely and are evaluated with strictly angle-grouped cross-validation.
+- **Backscatter ambiguity.** C-band SAR (5.405 GHz) sees through cloud and polar darkness, but glacial volume scattering can overlap with the corner-reflector return of a metal hull. Raw dB thresholds are not enough, so the models combine CNN features with radar texture and radiometry descriptors.
+- **Asymmetric risk.** Missing an iceberg costs more than escalating a borderline ship. Class-conditional conformal prediction (`alpha_iceberg = 0.02`, `alpha_ship = 0.05`) and selective confidence gates (`0.87` for `v3-lite`, `0.84` for `v3`) send uncertain contacts to an analyst.
+
+---
+
+## Results
+
+### Headline benchmarks
+
+Angle-grouped 5-fold `fold_coarse` nested cross-validation on Statoil/C-CORE (N = 1,604). There is no independent external test set. Reproduce with [`scripts/train_v4_sar_fm_colab.py`](scripts/train_v4_sar_fm_colab.py) and [`backend/models/v3_config.json`](backend/models/v3_config.json).
+
+| Model | Status | Accuracy | Log loss | ROC-AUC | Review gate |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| **`v3-lite`** (UI default) | Live, ONNX | **91.83%** | **0.19976** | **0.97637** | 0.87 (97.29% selective accuracy at 82.92% coverage) |
+| **`v3`** (full 6-model hybrid) | Live, ONNX | 91.58% | 0.20245 | 0.97546 | 0.84 (96.81% at 83.92% coverage) |
+| XGBoost baseline | Live | 88.16% | 0.28274 | 0.95098 | Used in `/compare` and TreeSHAP |
+| `v4` (`v3-lite` + CROMA) | Offline GPU benchmark | 92.14% | 0.18899 | 0.97833 | Research only |
+
+<details>
+<summary><strong>Full model table (including legacy and research models)</strong></summary>
+
+| Model / tier | Runtime | Accuracy | Log loss | ROC-AUC | Review gate | Angle-free | Conformal |
+| :--- | :--- | :---: | :---: | :---: | :--- | :---: | :---: |
+| `v3-lite` (4 native models) | Live ONNX | 91.83% | 0.19976 | 0.97637 | 0.87 | Yes | Yes (`q_ice=0.893`, `q_ship=0.725`) |
+| `v3` (6-model hybrid) | Live ONNX | 91.58% | 0.20245 | 0.97546 | 0.84 | Yes | Yes (`q_ice=0.893`, `q_ship=0.717`) |
+| `v2` (Lee ensemble: EffV2-S + small CNN) | Live ONNX | n/a | n/a | n/a | 0.825 (targets 97% accepted accuracy) | Yes | Gate only |
+| XGBoost baseline (`xgb_baseline_v3`) | Live | 88.16% | 0.28274 | 0.95098 | L1 stack + TreeSHAP | Yes | No |
+| `v1` (legacy ResNet50 + angle MLP) | Live, diagnostics only | n/a | n/a | n/a | 0.50 cutoff | **No** | No |
+| CROMA Stage A (frozen linear probe) | Offline GPU | 85.16% | 0.34854 | 0.93043 | n/a | Yes | No |
+| CROMA Stage B (rank-8 LoRA, 8x TTA) | Offline GPU | 89.59% | 0.34209 | 0.96052 | n/a | Yes | No |
+| `v4` (`v3-lite` + CROMA) | Offline GPU | 92.14% | 0.18899 | 0.97833 | CROMA weight 0.3906 | Yes | No |
+
+*Provenance note:* summary scalars for `v1` are not reported because the original fold evaluation logs were lost in a notebook reset. `v1` is kept for `/compare`, `/angle-sweep` and optional Grad-CAM diagnostics. `v2` records per-model temperatures (`0.8143` / `0.8317`) and a `0.825` review gate in [`v2_config.json`](backend/models/v2_config.json) without full out-of-fold scalars.
+
+</details>
+
+### Independent leakage-free check (tabular models)
+
+As a separate sanity check, [`evaluate_cv.py`](evaluate_cv.py) re-trains the tabular models from scratch in every fold on the same 1,604 chips. All imputers, scalers, image statistics and augmentation are fit on the training split only. Early stopping, ensemble weights and the decision threshold use an inner validation split, and the outer test fold is touched once.
+
+Mean ± standard deviation over 5 stratified folds:
+
+| Model | Accuracy | ROC-AUC | Log loss |
+| :--- | :---: | :---: | :---: |
+| MLP, angle-free | 87.03% ± 2.51 | 0.9505 ± 0.0178 | 0.2923 ± 0.0552 |
+| XGBoost, angle-free | 87.66% ± 2.27 | 0.9506 ± 0.0151 | 0.2833 ± 0.0425 |
+| CatBoost, angle-free | 87.59% ± 2.50 | 0.9552 ± 0.0146 | 0.2723 ± 0.0413 |
+| **Ensemble, angle-free** | **88.03% ± 2.28** | **0.9561 ± 0.0147** | **0.2698 ± 0.0422** |
+| Ensemble, with `inc_angle` | 89.84% ± 2.51 | 0.9649 ± 0.0113 | 0.2394 ± 0.0424 |
+
+Removing the incidence angle costs roughly 2 accuracy points, so the angle-free models are not relying mainly on that feature. The angle-free XGBoost result (87.7%) is consistent with the 88.2% reported for the served baseline above. Results are saved in `local_data/cv_eval_tabular_*_5fold.json` when you run the script yourself.
 
 ---
 
@@ -37,141 +115,120 @@
 
 ```mermaid
 flowchart LR
-    B["Browser SPA\nReact 18 + Vite · 89.3 kB entry\n48-entry LRU Cache · Self-hosted Fonts"] -->|Same-origin HTTPS| V["Vercel Edge Proxy\nfrontend/vercel.json (/api/*, /health)\nOWASP Headers + 1yr Asset Cache"]
-    V -->|HTTPS Rewrite| R["Render FastAPI Container\nONNX Runtime + XGBoost (512 MB / 0.1 vCPU)\nLOW_MEMORY_MODE=1 · Swap + malloc_trim(0)"]
-    R <-->|32-entry SHA-256 LRU| C["Pure Inference Cache\nDisabled when TESTING=1"]
-    R -->|Audit Log & HITL| D[("SQLite predictions.db\nSanitized CSV Export")]
-    U["UptimeRobot\n5-min GET /health Check"] -->|Keyword Monitor| R
+    B["Browser SPA\nReact 18 + Vite · 89.3 kB entry\n48-entry LRU cache"] -->|Same-origin HTTPS| V["Vercel edge proxy\n/api/* and /health rewrites\nOWASP headers"]
+    V -->|HTTPS rewrite| R["Render FastAPI container\nONNX Runtime + XGBoost\n512 MB RAM · LOW_MEMORY_MODE=1"]
+    R <-->|32-entry SHA-256 LRU| C["Inference cache\n(disabled when TESTING=1)"]
+    R -->|Audit log + HITL| D[("SQLite predictions.db\nsanitized CSV export")]
+    U["UptimeRobot\n5-min GET /health"] -->|Keyword monitor| R
 ```
 
-- **Deployment Topology:** The frontend lives at [`sar-classifier-app.vercel.app`](https://sar-classifier-app.vercel.app) and proxies `/api/*` and `/health` over Vercel's edge network ([`frontend/vercel.json`](frontend/vercel.json)) directly to the slim FastAPI container on Render ([`backend/Dockerfile`](backend/Dockerfile)).
-- **Kaggle Data Non-Redistribution:** No proprietary Sentinel-1 competition pixel arrays are committed to git, shipped in Docker images, or served publicly. When [`samples_available`](backend/routers/samples.py) is `false`, [`frontend/src/api.js`](frontend/src/api.js) short-circuits cleanly to deterministic client-side physics-inspired synthetic radar chips ([`syntheticChips.js`](frontend/src/data/syntheticChips.js)), clearly badged as `Simulated demo` in the workspace.
+- **Deployment.** The React frontend is served from [`sar-classifier-app.vercel.app`](https://sar-classifier-app.vercel.app) and proxies `/api/*` and `/health` through Vercel's edge ([`frontend/vercel.json`](frontend/vercel.json)) to a slim FastAPI container on Render ([`backend/Dockerfile`](backend/Dockerfile)).
+- **Same-origin by design.** Proxying through Vercel avoids CORS preflights and keeps privacy shields (for example Brave Shields) from blocking cross-site API calls.
+- **No competition data in the repo.** When no local chips are available, the frontend falls back to deterministic synthetic radar chips ([`syntheticChips.js`](frontend/src/data/syntheticChips.js)), clearly badged `Simulated demo`.
+
+> **Note on cold starts:** the Render free tier spins down after inactivity. The first request after idle time can take about 50 seconds while the container wakes. If the demo hangs, open the [health endpoint](https://sar-classifier-app.onrender.com/health) first and retry.
 
 ---
 
-## Model Benchmarks
+## Explainability and uncertainty
 
-Evaluated via strictly incidence-angle-grouped 5-fold `fold_coarse` nested cross-validation on Statoil/C-CORE (`N = 1,604`, no independent held-out external test set), reproduced via [`scripts/train_v4_sar_fm_colab.py`](scripts/train_v4_sar_fm_colab.py) and [`backend/models/v3_config.json`](backend/models/v3_config.json). PyTorch and Sentinel-1 Foundation Model (`CROMA`) weights are **offline GPU research benchmarks only** and are excluded from production CPU serving.
-
-| Model / Tier | Runtime Status | Accuracy | LogLoss | ROC-AUC | Review Gate | Angle-Free | Conformal Sets |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`v3-lite` (UI Default, 4 Native)** | **Live ONNX** | **`91.83%`** | **`0.19976`** | **`0.97637`** | `0.87` (`97.29%` sel. @ `82.92%` cov.) | Yes | Yes (`q_ice=0.893`, `q_ship=0.725`) |
-| **`v3` (Full 6-Model Hybrid)** | **Live ONNX** | `91.58%` | `0.20245` | `0.97546` | `0.84` (`96.81%` sel. @ `83.92%` cov.) | Yes | Yes (`q_ice=0.893`, `q_ship=0.717`) |
-| **`v2` (Lee Ensemble: EffV2-S + Small CNN)** | **Live ONNX** | `—` | `—` | `—` | `0.825` (median CV gate targeting `97%`) | Yes | Gate only |
-| **XGBoost Baseline (`xgb_baseline_v3`)** | **Live XGBoost** | `88.16%` | `0.28274` | `0.95098` | L1 Stack + `/compare` + TreeSHAP | Yes | No |
-| **`v1` (Legacy ResNet50 + Angle MLP)** | **Live ONNX (Diag.)** | `—` | `—` | `—` | Direct `0.50` cutoff | **No** (`uses θ`) | No |
-| **CROMA Stage A (Frozen Linear Probe)** | Offline GPU Benchmark | `85.16%` | `0.34854` | `0.93043` | `—` | Yes | No |
-| **CROMA Stage B (Rank-8 LoRA + 8× TTA)** | Offline GPU Benchmark | `89.59%` | `0.34209` | `0.96052` | `—` | Yes | No |
-| **`v4` (`v3-lite` + CROMA, GPU Benchmark)** | Offline GPU Benchmark | **`92.14%`** | **`0.18899`** (`-0.01077`) | **`0.97833`** | Mean CROMA weight `0.3906` | Yes | No |
-
-> **Provenance note (`v1` & `v2`):** Standalone 5-fold CV summary scalars are marked `—` for `v1` (original Kaggle fold evaluation logs were lost in a notebook reset; retained specifically for `/compare`, `/angle-sweep`, and local optional Grad-CAM diagnostics) and `v2` ([`v2_config.json`](backend/models/v2_config.json) records per-model temperatures `0.8143` / `0.8317` and the `0.825` review gate targeting `97%` accepted accuracy without full OOF scalars).
-
----
-
-## Explainability and Conformal Triage
-
-- **TensorFlow-Free Spatial & Tabular XAI (`POST /api/predict/explain-v3`):** Combines **rank-1 SVD Eigen-CAM** extracted directly from ConvNeXt-Tiny's pre-GAP `(768, 4, 4)` ONNX activation map (upsampled bilinearly to `75×75` with an encoded transparent RGBA PNG overlay) and exact **TreeSHAP** (`pred_contribs=True`) log-odds feature attributions across 58 physical descriptors. Zero TensorFlow or Matplotlib dependencies in the production container ([`backend/explain_v3.py`](backend/explain_v3.py)).
-- **Class-Conditional Mondrian Conformal Prediction:** Uses split conformal quantiles calibrated separately by class (`alpha_iceberg = 0.02`, `alpha_ship = 0.05`) in [`backend/conformal.py`](backend/conformal.py) to emit mathematically grounded prediction sets (`{Ship}`, `{Iceberg}`, `{Ship, Iceberg}`, or `{}`). On nested CV, `v3-lite` achieves `98.14%` iceberg / `95.18%` ship (`96.57%` overall) empirical coverage with `86.47%` singleton rate (`1.135` avg set size).
-- **Optional Legacy Grad-CAM:** Full local/TensorFlow installs can inspect ResNet50 `v1` gradients at `conv3_block4_3_conv` (`10×10` grid, chosen over the coarse `3×3` final conv block). Slim production deploys gracefully omit TensorFlow and return a structured HTTP `503` directing callers to Eigen-CAM + TreeSHAP.
+- **Spatial attribution (Eigen-CAM).** `POST /api/predict/explain-v3` extracts a rank-1 SVD Eigen-CAM directly from ConvNeXt-Tiny's pre-pooling `(768, 4, 4)` ONNX activation map and upsamples it to 75×75 as a transparent RGBA overlay.
+- **Feature attribution (TreeSHAP).** Exact log-odds contributions (`pred_contribs=True`) over 58 physical descriptors: 24 Lee-filtered GLCM Haralick features, 24 clutter moments and 10 raw-dB morphology/radiometry features.
+- **No TensorFlow in production.** Both methods run on ONNX Runtime and XGBoost only ([`backend/explain_v3.py`](backend/explain_v3.py)). Legacy Grad-CAM for `v1` is available in full local installs and returns a structured HTTP `503` on slim deployments.
+- **Mondrian conformal prediction.** Quantiles are calibrated separately per class in [`backend/conformal.py`](backend/conformal.py) and produce prediction sets of `{Ship}`, `{Iceberg}`, `{Ship, Iceberg}` or `{}`. On nested CV, `v3-lite` reaches 98.14% iceberg and 95.18% ship coverage (96.57% overall) with an average set size of 1.135.
 
 <table>
   <tr>
-    <th width="50%">Surface Vessel Preset (Simulated SAR Demo)</th>
-    <th width="50%">Glacial Iceberg Preset (Simulated SAR Demo)</th>
+    <th width="50%">Surface vessel preset (simulated)</th>
+    <th width="50%">Glacial iceberg preset (simulated)</th>
   </tr>
   <tr>
     <td>
-      <img src="docs/screenshots/explain-v3-ship.png" alt="Native v3 Explainability on simulated vessel chip showing ConvNeXt-Tiny Eigen-CAM stats and XGBoost TreeSHAP drivers" width="100%" />
+      <img src="docs/screenshots/explain-v3-ship.png" alt="Eigen-CAM and TreeSHAP explanation for a simulated vessel chip" width="100%" />
     </td>
     <td>
-      <img src="docs/screenshots/explain-v3-iceberg.png" alt="Native v3 Explainability on simulated iceberg chip showing warm Eigen-CAM overlay hotspot and XGBoost TreeSHAP drivers" width="100%" />
+      <img src="docs/screenshots/explain-v3-iceberg.png" alt="Eigen-CAM and TreeSHAP explanation for a simulated iceberg chip" width="100%" />
     </td>
   </tr>
   <tr>
-    <td align="center"><sub><strong>Ship Signature:</strong> ConvNeXt logit <code>-3.258</code> · Active focus <code>36.0%</code> · Mean activation <code>40.1%</code> · TreeSHAP margin <code>-4.348</code></sub></td>
-    <td align="center"><sub><strong>Iceberg Signature:</strong> ConvNeXt logit <code>+1.826</code> · Active focus <code>24.7%</code> · Mean activation <code>31.0%</code> · TreeSHAP margin <code>+2.703</code></sub></td>
+    <td align="center"><sub>ConvNeXt logit <code>-3.258</code> · TreeSHAP margin <code>-4.348</code></sub></td>
+    <td align="center"><sub>ConvNeXt logit <code>+1.826</code> · TreeSHAP margin <code>+2.703</code></sub></td>
   </tr>
 </table>
 
 ---
 
-## Key Capabilities
+## Features
 
-| Capability | Implementation Details |
+| Area | What it does |
 | :--- | :--- |
-| **Angle-Free Multi-CNN + GBDT Stack** | Combines **ConvNeXt-Tiny** (`raw [HH, HV, 0.5*(HH+HV)]`, FP16-stored / FP32-compute `53.2 MB`), **DenseNet-121** (`45×45 crop45` hybrid linear-power composite), a **5-fold Small CNN Raw** ONNX bag, and **58-feature angle-free XGBoost** (24 `5×5` Lee GLCM Haralick + 24 clutter moments + 10 raw-dB morphology/radiometry descriptors) stacked with L2 logistic calibration. |
-| **SAR Signal Processing & Telemetry** | [`radar_telemetry.py`](backend/preprocessing/radar_telemetry.py) evaluates clutter-annulus **Target-to-Clutter Ratio (`TCR` dB)**, filtered **Equivalent Number of Looks (`ENL`)**, Lee speckle suppression `%`, cross-pol delta (`HH − HV`), and dynamic range. Canvas viewer supports continuous zoom (`1×–10×`), `10 m/px` calibrated target measurement ruler, and split-curtain A/B overlay wipes. |
-| **Batch Screening (`/batch`) & Analytics (`/analytics`)** | Screens up to `50` chips per request (`POST /api/predict/batch`), renders interactive **Risk–Coverage Frontier Explorer** across `0.50–0.95` operating points (`N = 1,604` `v3` OOF curve), exposes HITL analyst confirmation/overrides (`PATCH /api/history/{id}/review`), and exports formula-injection-sanitized CSV audit logs (`GET /api/history/export`). |
-| **Keyboard-First Analyst UX** | Global `Ctrl+K` / `⌘K` Command Palette for instant target/model/route switching, persistent inspection drawer (`HistoryDrawer`), printable assessment dossier (`ExecutiveReportModal`), and dynamic route page titles. |
+| **Angle-free model stack** | ConvNeXt-Tiny (FP16-stored, 53.2 MB), DenseNet-121 on a 45×45 crop, a 5-fold small-CNN bag and a 58-feature XGBoost, stacked with L2 logistic calibration. |
+| **SAR telemetry** | [`radar_telemetry.py`](backend/preprocessing/radar_telemetry.py) computes target-to-clutter ratio, equivalent number of looks, Lee speckle suppression, cross-pol delta (HH − HV) and dynamic range. The viewer supports 1×–10× zoom, a calibrated 10 m/px ruler and split A/B comparison. |
+| **Batch screening and analytics** | Up to 50 chips per request, a risk–coverage explorer across 0.50–0.95 operating points, analyst confirm/override (`PATCH /api/history/{id}/review`) and formula-injection-safe CSV export. |
+| **Scene detection** | CA-CFAR target detector for `.npz`, `.json` and GeoTIFF rasters. |
+| **Analyst workflow** | `Ctrl+K` / `⌘K` command palette, history drawer and a printable assessment report. |
 
 ---
 
-## Production Engineering
+## Production engineering
 
-Running a 6-model multi-CNN + GBDT workload reliably inside Render's free **`0.1 vCPU / 512 MB RAM`** sandbox without `502` OOM worker restarts required targeted systems work across memory management, caching, proxy routing, and bundle splitting:
+Serving a 6-model workload inside Render's free 0.1 vCPU / 512 MB sandbox without out-of-memory restarts required:
 
-1. **512 MB ONNX Arena Disabling & Single-View `v3-lite` TTA (`LOW_MEMORY_MODE=1`):**
-   - [`ort_utils.py`](backend/ort_utils.py) disables ONNX Runtime's permanent arena retention (`enable_cpu_mem_arena = False`, `enable_mem_pattern = False`), pins thread counts (`ORT_INTRA_OP_THREADS=1`, `V3_PARALLEL_EXEC=0`, `MAX_CONCURRENT_INFERENCE=1`), and runs sequential `V3_TTA_BATCH_SIZE=1` micro-batches.
-   - `V3_LITE_TTA_VIEWS=1` in [`backend/Dockerfile`](backend/Dockerfile) evaluates `v3-lite` on the canonical identity view (8× fewer CNN forward passes than 8-view TTA), delivering `4×–5.5×` lower local latency while maintaining `92.35%–99.34%` confidence across all 8 clear synthetic presets and preserving `Needs Analyst Review` (`0.5896`, `{Ship, Iceberg}`) on the marginal boundary target—while leaving full `v3` untouched at 8 D4 views.
-2. **Thread-Safe Dynamic Session Swapping & `malloc_trim(0)`:**
-   - Guarded by a process-wide reentrant lock (`_MODEL_SWAP_LOCK`), [`routers/predict.py`](backend/routers/predict.py) unloads resident `v3` / `v2` ONNX sessions before loading legacy `v1` ResNet50 for `/api/predict/angle-sweep` (sequential `batch_size=1`, capped at 11 steps in `LOW_MEMORY_MODE=1`) or `/api/predict/compare` (unloading `v1` again before running XGBoost), calling `gc.collect()` plus Linux `libc.so.6` `malloc_trim(0)` so C++ heap pages return to the OS.
-3. **Two-Tier Bounded LRU Caching:**
-   - **Frontend (`maxsize=48`):** In-memory `Map` cache in [`frontend/src/api.js`](frontend/src/api.js) keyed by `(endpoint, model, chipPayloadHash, inc_angle)` gives `0 ms` zero-network preset & tab revisits, while explicit **Retry** / **Refresh** actions bypass the cache (`bypassCache: true`).
-   - **Backend (`maxsize=32`):** Thread-safe OrderedDict cache in [`backend/inference_cache.py`](backend/inference_cache.py) keyed by SHA-256 of `(endpoint, model, round(inc_angle, 4), band_1 bytes, band_2 bytes)` intercepts repeat public-preset inference before model locking/loading (auto-disabled under `TESTING=1`), while running SQLite `log_prediction()` afterward so audit records and `prediction_id` stay intact.
-4. **Same-Origin Edge Rewrites, Security Headers & Zero External Trackers:**
-   - [`frontend/vercel.json`](frontend/vercel.json) routes `/api/*` and `/health` cleanly on the same origin to eliminate CORS preflights and prevent strict privacy shields (e.g. Brave Shields) from blocking cross-site Render API calls, alongside OWASP security headers (`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`), immutable asset caching, and self-hosted `@fontsource/space-grotesk` & `@fontsource/jetbrains-mono` typography.
-5. **Frontend Bundle & Code-Splitting Diet:**
-   - Route-level `React.lazy()` + `<Suspense>` in [`frontend/src/App.jsx`](frontend/src/App.jsx) paired with Rollup `manualChunks` in [`frontend/vite.config.js`](frontend/vite.config.js) keeps `Recharts` (`444.60 kB` `vendor-charts`) completely off the landing critical path, trimming the entry bundle to **`89.29 kB` (`27.62 kB` gzip)**.
+1. **ONNX memory control.** [`ort_utils.py`](backend/ort_utils.py) disables ONNX Runtime's arena and memory-pattern retention, pins thread counts and runs sequential micro-batches. `V3_LITE_TTA_VIEWS=1` evaluates `v3-lite` on a single view (8× fewer forward passes, 4×–5.5× lower local latency) while the full `v3` keeps all 8 views.
+2. **Safe session swapping.** A process-wide lock in [`routers/predict.py`](backend/routers/predict.py) unloads resident models before loading the legacy `v1` model, then calls `gc.collect()` and `malloc_trim(0)` so memory returns to the OS.
+3. **Two-tier LRU caching.** A 48-entry frontend cache ([`api.js`](frontend/src/api.js)) makes preset revisits instant. A 32-entry SHA-256-keyed backend cache ([`inference_cache.py`](backend/inference_cache.py)) skips repeat inference while still writing audit records.
+4. **Edge rewrites and security headers.** [`vercel.json`](frontend/vercel.json) sets same-origin routing, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, `Permissions-Policy` and immutable asset caching, with self-hosted fonts and no third-party trackers.
+5. **Small frontend bundle.** Route-level `React.lazy()` and Rollup `manualChunks` keep Recharts (444.6 kB) off the landing path, so the entry bundle is **89.29 kB** (27.62 kB gzip).
 
 ---
 
-## API Reference
+## API reference
 
-Interactive OpenAPI / Swagger documentation is served at `/docs` when running the backend locally.
+Interactive OpenAPI docs are served at `/docs` when running the backend locally.
 
 <details>
-<summary><strong>Click to expand all FastAPI endpoints</strong></summary>
+<summary><strong>All endpoints</strong></summary>
 
-| Method & Path | Rate Limit / Guard | Description |
+| Method and path | Limits / guard | Description |
 | :--- | :--- | :--- |
-| `GET /health` & `/api/health` | Open | Service health (`status: ok`), `default_model`, `v3_available`, `samples_available`, and `models_loaded` flags |
-| `GET /api/models` | Open | Lists available ONNX models (`v1`, `v2`, `v3`, `v3-lite`), `default_model`, and live `v3`/`v3_lite` metadata |
-| `POST /api/predict` | `?model=v3-lite, v3, v2, v1`, `&include_explain=false` | Single-chip prediction, SAR telemetry, Mondrian conformal set, optional Eigen-CAM + TreeSHAP, and SQLite audit ID |
-| `POST /api/predict/explain-v3` | `?model=v3-lite, v3` | TensorFlow-free ONNX ConvNeXt Eigen-CAM (`75×75` heatmap + PNG overlay) and 58-feature XGBoost TreeSHAP |
-| `POST /api/predict/angle-sweep` | `v1` ResNet50 | Evaluates P(iceberg) across `30°–46°` (`step 2°` default) with sequential low-memory swapping |
-| `POST /api/predict/compare` | `10 req/min` | Runs `v1` ResNet50 vs. 58-feature XGBoost baseline sequentially, returning consensus agreement & GLCM features |
-| `POST /api/predict/batch` | `5 req/min`, max `50` chips | Multi-chip batch classification with per-chip telemetry and audit logging |
-| `POST /api/predict/upload` | `2 MB` ceiling | Direct `.json` or safe non-pickle `.npz` chip upload (`allow_pickle=False`) |
-| `POST /api/predict/gradcam` | `10 req/min` | Optional legacy `v1` Keras Grad-CAM (`conv3_block4_3_conv`); returns HTTP `503` on TensorFlow-free slim builds |
-| `POST /api/scene/detect` (`/api/scene/ingest`) | `50 MB` backend (`4 MB` Vercel guard) | Backend API CA-CFAR target detector for `.npz`, `.json`, and GeoTIFF (`.tif` / `.tiff`) rasters |
-| `GET /api/samples` & `/api/samples/{sample_id}` | `404` when chips absent | Curated target catalog and local-only chip loader (`frontend` falls back to synthetic chips on public hosts) |
-| `GET /api/history`, `PATCH .../review`, `GET .../export` | `HISTORY_ENABLED` (`404` if disabled) | Paginated SQLite log (`/api/history`), HITL override (`/api/history/{id}/review`), and sanitized CSV export (`/api/history/export`) |
+| `GET /health`, `/api/health` | Open | Service health, default model and loaded-model flags |
+| `GET /api/models` | Open | Available models (`v1`, `v2`, `v3`, `v3-lite`) and metadata |
+| `POST /api/predict` | `?model=v3-lite\|v3\|v2\|v1`, `&include_explain=false` | Single-chip prediction with telemetry, conformal set, optional explanation and audit ID |
+| `POST /api/predict/explain-v3` | `?model=v3-lite\|v3` | ConvNeXt Eigen-CAM (75×75 heatmap + PNG overlay) and TreeSHAP attributions |
+| `POST /api/predict/angle-sweep` | `v1` only | P(iceberg) across 30°–46° |
+| `POST /api/predict/compare` | 10 req/min | `v1` vs. XGBoost baseline with consensus and GLCM features |
+| `POST /api/predict/batch` | 5 req/min, max 50 chips | Batch classification with per-chip telemetry and audit logging |
+| `POST /api/predict/upload` | 2 MB ceiling | `.json` or safe `.npz` upload (`allow_pickle=False`) |
+| `POST /api/predict/gradcam` | 10 req/min | Legacy Keras Grad-CAM; HTTP 503 on slim builds |
+| `POST /api/scene/detect` | 50 MB backend, 4 MB Vercel guard | CA-CFAR detection on `.npz`, `.json` or GeoTIFF |
+| `GET /api/samples`, `/api/samples/{id}` | 404 when chips absent | Local-only chip catalog |
+| `GET /api/history`, `PATCH .../review`, `GET .../export` | `HISTORY_ENABLED` | Paginated audit log, analyst override and sanitized CSV export |
 
 </details>
 
 ---
 
-## Quickstart
+## Getting started
 
-### Option A: Docker Compose (Full Stack)
+### Option A: Docker Compose (full stack)
 
 ```bash
 cp .env.example .env
 docker compose up --build
 ```
 
-Open `http://localhost` (Nginx serves the React SPA and proxies `/api/*` and `/health` internally to the backend container).
+Open `http://localhost`. Nginx serves the React app and proxies `/api/*` and `/health` to the backend.
 
-### Option B: Slim Production Backend Container Only
+### Option B: Backend container only
 
 ```bash
 docker build -f backend/Dockerfile -t sar-vision-backend ./backend
 docker run -p 8000:8000 -e ALLOWED_ORIGINS="http://localhost:5173" sar-vision-backend
 ```
 
-### Option C: Local Development
+### Option C: Local development
 
-**Backend (Python 3.11+):**
+**Backend** (Python 3.11+):
 
 ```bash
 python -m venv .venv
@@ -180,7 +237,7 @@ pip install -r backend/requirements.lock
 uvicorn main:app --app-dir backend --reload --port 8000
 ```
 
-**Frontend (Node LTS):**
+**Frontend** (Node LTS):
 
 ```bash
 cd frontend
@@ -188,35 +245,89 @@ npm install
 npm run dev
 ```
 
-Visit `http://localhost:5173` (Vite proxies `/api` and `/health` to `http://127.0.0.1:8000`).
+Open `http://localhost:5173`. Vite proxies `/api` and `/health` to `http://127.0.0.1:8000`.
 
-### Run Test Suites & Production Build
+### Tests and production build
 
 ```bash
-# Backend pytest suite (isolated SQLite DB + TESTING=1 cache bypass)
+# Backend tests (isolated SQLite DB, cache bypassed)
 TESTING=1 pytest -q backend/tests
 # Windows PowerShell: $env:TESTING="1"; .\.venv\Scripts\python.exe -m pytest -q backend/tests
 
-# Frontend production bundle check
+# Evaluation pipeline tests
+pytest -q tests/test_evaluate_cv.py
+
+# Frontend production build
 npm --prefix frontend run build
 ```
 
-### Key Environment Variables
+<details>
+<summary><strong>Environment variables</strong></summary>
 
-| Variable | Local Default | Slim Prod (`Dockerfile`) | Purpose |
+| Variable | Local default | Slim prod (`Dockerfile`) | Purpose |
 | :--- | :---: | :---: | :--- |
-| `LOW_MEMORY_MODE` | `0` | `1` | Disables ORT arenas/mem patterns, enables `v1`/`v3`/`v2` session swapping + `malloc_trim(0)` |
-| `V3_LITE_TTA_VIEWS` | `8` (`2` if low-mem) | `1` | D4 TTA views sliced (`[1, 8]`) for `v3-lite` (`v3` always uses all 8 views) |
-| `V3_TTA_BATCH_SIZE` | `1` | `1` | Micro-batch size for ONNX TTA calls in [`ort_utils.py`](backend/ort_utils.py) |
-| `MAX_CONCURRENT_INFERENCE` | `2` | `1` | Bounded semaphore limiting simultaneous heavy neural inferences |
-| `HISTORY_ENABLED` | `true` | Configurable | Toggles SQLite audit storage & `/api/history` endpoints (`404` when `false`) |
-| `V3_PARALLEL_EXEC` | `1` | `0` | Runs `v3` L1 branches concurrently (`1`) vs. strictly sequentially (`0`) |
-| `ORT_INTRA_OP_THREADS` | `2` | `1` | ONNX Runtime CPU intra-op thread cap |
-| `ALLOWED_ORIGINS` | `localhost:5173,3000` | Explicit domain(s) | Comma-separated CORS allow-list (`main.py`) |
+| `LOW_MEMORY_MODE` | `0` | `1` | Disables ONNX arenas, enables session swapping and `malloc_trim(0)` |
+| `V3_LITE_TTA_VIEWS` | `8` (`2` if low-memory) | `1` | D4 test-time-augmentation views for `v3-lite` (`v3` always uses 8) |
+| `V3_TTA_BATCH_SIZE` | `1` | `1` | Micro-batch size for ONNX TTA calls |
+| `MAX_CONCURRENT_INFERENCE` | `2` | `1` | Limits simultaneous heavy inferences |
+| `HISTORY_ENABLED` | `true` | configurable | Toggles SQLite audit storage and `/api/history` |
+| `V3_PARALLEL_EXEC` | `1` | `0` | Runs `v3` first-level branches in parallel or sequentially |
+| `ORT_INTRA_OP_THREADS` | `2` | `1` | ONNX Runtime CPU thread cap |
+| `ALLOWED_ORIGINS` | `localhost:5173,3000` | explicit domain(s) | Comma-separated CORS allow-list |
+
+</details>
 
 ---
 
-## Data Attribution & License
+## Reproducing the evaluation
 
-- **Dataset Attribution:** Models and cross-validation benchmarks use the [Statoil/C-CORE Iceberg Classifier Challenge](https://www.kaggle.com/c/statoil-iceberg-classifier-challenge) dual-polarization Sentinel-1 C-band SAR dataset. In strict compliance with Kaggle competition rules, **no competition chip imagery or derived pixel extracts are stored or redistributed** in git, Docker builds, or public deployments (`tools/make_chip.py` converts local user-owned data offline).
-- **Author & Scope:** Built by **Milind Gaur** for maritime ATR systems engineering & portfolio demonstration. Software licensing applies solely to original application code and does not extend to third-party satellite imagery products.
+The competition data is **not included** in this repository. Download `train.json` from the [Kaggle competition page](https://www.kaggle.com/c/statoil-iceberg-classifier-challenge) and place it at `local_data/train.json` (this folder is git-ignored).
+
+```bash
+# Leakage-free 5-fold CV for the tabular models (about 2 minutes on CPU)
+python evaluate_cv.py --models mlp,xgb,catboost --output local_data/cv_eval_tabular_5fold.json
+
+# Same protocol without the incidence angle
+python evaluate_cv.py --models mlp,xgb,catboost --angle-free --output local_data/cv_eval_tabular_angle_free_5fold.json
+```
+
+To include the fine-tuned ResNet50 (best run on a GPU), use [`evaluate_cv_colab.ipynb`](evaluate_cv_colab.ipynb) on Google Colab. It writes a checkpoint after every fold and can resume after a disconnect (`--save-each-fold --resume`).
+
+---
+
+## Project structure
+
+```text
+backend/            FastAPI app, ONNX/XGBoost inference, conformal + explainability, models
+frontend/           React 18 + Vite + Tailwind SPA, Vercel config
+deploy/hf-space/    Hugging Face Space deployment files
+scripts/            Training and data utilities
+tools/              Offline helpers (for example make_chip.py)
+tests/              Evaluation pipeline tests
+docs/               Documentation and screenshots
+evaluate_cv.py      Leakage-free cross-validation script
+evaluate_cv_colab.ipynb   Colab runner with per-fold checkpointing
+```
+
+---
+
+## Limitations
+
+- **Small dataset.** All numbers come from 1,604 labelled chips with cross-validation and no external test set, so treat them as indicative, not as operational performance.
+- **Not for operational use.** This is a portfolio and research project. It has not been validated on other regions, seasons or sensors.
+- **Public demo uses simulated chips.** Real competition imagery is not redistributed, so the hosted demo shows synthetic chips unless you add your own data locally.
+- **Free-tier hosting.** Cold starts of about 50 seconds are expected after idle periods.
+
+---
+
+## Data attribution and license
+
+- **Dataset.** Models and benchmarks use the [Statoil/C-CORE Iceberg Classifier Challenge](https://www.kaggle.com/c/statoil-iceberg-classifier-challenge) dual-polarization Sentinel-1 C-band dataset. In line with the competition rules, no competition imagery or derived pixel extracts are stored in git, Docker images or public deployments. [`tools/make_chip.py`](tools/make_chip.py) converts locally owned data offline.
+- **Scope.** Licensing applies only to the original application code and does not extend to third-party satellite imagery.
+
+---
+
+## Author
+
+**Milind Gaur** · B.Tech Computer Science, IILM University
+[GitHub](https://github.com/milind2411) · [LinkedIn](https://www.linkedin.com/in/milind-gaur-a78102291)
